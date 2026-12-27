@@ -1,7 +1,10 @@
-[![Scrutinizer Code Quality](https://scrutinizer-ci.com/g/controleonline/api-community/badges/quality-score.png?b=master)](https://scrutinizer-ci.com/g/controleonline/api-platform-community/?branch=master)
+[![Scrutinizer Code Quality](https://scrutinizer-ci.com/g/controleonline/api-auth/badges/quality-score.png?b=master)](https://scrutinizer-ci.com/g/controleonline/api-auth/?branch=master)
 
-# API - Controle Online
-API - Controle Online
+# api-auth - Controle Online
+API do SSO em auth.controleonline.com: fork do [api-community](https://github.com/ControleOnline/api-community) com banco próprio no Supabase (Postgres). Guarda só o login e o domínio do tenancy para onde ele vai (api-platform-multi-tenancy#55).
+
+- Banco e conexão: [docs/technical/database-supabase.md](docs/technical/database-supabase.md)
+- Wiki: https://github.com/ControleOnline/api-auth/wiki
 
 ### Cadastro inicial (auto-cadastro)
 
