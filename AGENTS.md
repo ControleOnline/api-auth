@@ -1,6 +1,7 @@
 ## ponto de entrada
 
-- A documentação técnica e de regras da `api-community` vive em https://github.com/ControleOnline/api-community/wiki
+- Este repositório é o `api-auth` (auth.controleonline.com), fork do `api-community` com banco próprio no Supabase/Postgres: `docs/technical/database-supabase.md`.
+- A documentação técnica e de regras do `api-auth` vive em https://github.com/ControleOnline/api-auth/wiki; a do código herdado continua em https://github.com/ControleOnline/api-community/wiki
 - Ponte local (somente URL): `docs/wiki.md` → `https://github.com/ControleOnline/api-community/wiki` (**não** usar submódulo `docs/wiki`)
 - Cada módulo deve documentar os detalhes na wiki do próprio repositório
 - Regras transversais de qualidade, modularização e limites de componente: https://github.com/ControleOnline/agents-mcp/blob/master/agents/skills/shared/quality/code-quality.md

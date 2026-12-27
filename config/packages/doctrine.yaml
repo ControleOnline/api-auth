@@ -1,21 +1,21 @@
 doctrine:
     dbal:
+        # api-auth runs on Supabase Postgres (api-platform-multi-tenancy#55),
+        # not on the MySQL of api-community. Use the Supabase session pooler
+        # (port 5432): the transaction pooler (6543) breaks PDO server-side
+        # prepared statements.
         logging: true
         driver: "%env(resolve:DATABASE_DRIVER)%"
-        server_version: "5.7"
-        charset: utf8mb4
+        server_version: "17"
+        charset: utf8
         host: "%env(resolve:DATABASE_HOST)%"
         port: "%env(resolve:DATABASE_PORT)%"
         dbname: "%env(resolve:DATABASE_NAME)%"
         user: "%env(resolve:DATABASE_USER)%"
         password: "%env(resolve:DATABASE_PASSWORD)%"
-        default_table_options:
-            charset: utf8mb4
-            collate: utf8mb4_unicode_ci
+        sslmode: "%env(resolve:DATABASE_SSLMODE)%"
         mapping_types:
             enum: string
-        options:
-            1002: 'SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;SET sql_mode=(SELECT REPLACE(@@sql_mode, "ONLY_FULL_GROUP_BY", ""));SET TRANSACTION ISOLATION LEVEL READ COMMITTED;'
 
     orm:
         dql:
