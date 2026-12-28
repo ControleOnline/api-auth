@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Tests;
 
 use App\Controller\ServiceIndexController;
+use App\Kernel;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Routing\RouterInterface;
 
@@ -21,6 +22,11 @@ final class RouteSurfaceTest extends KernelTestCase
         ['path' => '/sso/register', 'methods' => ['POST']],
         ['path' => '/sso/select', 'methods' => ['POST']],
     ];
+
+    protected static function getKernelClass(): string
+    {
+        return Kernel::class;
+    }
 
     public function testOnlyAuthRoutesAreExposed(): void
     {
