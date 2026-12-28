@@ -40,10 +40,17 @@ services:
         arguments:
             $supabaseUrl: '%env(SUPABASE_URL)%'
             $anonKey: '%env(SUPABASE_ANON_KEY)%'
+    App\Sso\SupabaseAdminClient:
+        arguments:
+            $supabaseUrl: '%env(SUPABASE_URL)%'
+            $serviceKey: '%env(SUPABASE_SERVICE_KEY)%'
     App\Sso\SsoService:
         arguments:
             $tokens: '@app.sso.token'
             $tickets: '@app.sso.ticket'
+    App\Sso\SsoController:
+        arguments:
+            $serviceKey: '%env(SSO_SERVICE_KEY)%'
 
     # controllers are imported separately to make sure services can be injected
     # as action arguments even if you don't extend any base controller class

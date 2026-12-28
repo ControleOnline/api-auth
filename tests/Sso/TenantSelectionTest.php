@@ -37,13 +37,26 @@ final class TenantSelectionTest extends TestCase
         self::assertSame(TenantSelection::DENIED, $r['mode']);
     }
 
-    public function testCommercialChainCustomerIsNotAnOperableTenant(): void
+    public function testPlainUserEntersTheTenantButHasNoCompanyAccess(): void
     {
-        $r = TenantSelection::resolve([$this->link('a.example', 'client'), $this->link('b.example', 'provider')]);
-        self::assertSame(TenantSelection::DENIED, $r['mode']);
-        $r = TenantSelection::resolve([$this->link('a.example', 'client'), $this->link('b.example', 'manager')]);
+        $r = TenantSelection::resolve([$this->link('a.example', 'user')]);
         self::assertSame(TenantSelection::DIRECT, $r['mode']);
-        self::assertSame('b.example', $r['selected']);
+        self::assertFalse($r['tenants'][0]['company_access']);
+        $r = TenantSelection::resolve([$this->link('a.example', 'manager')]);
+        self::assertTrue($r['tenants'][0]['company_access']);
+    }
+
+    public function testReviewLinkNeverGivesAccess(): void
+    {
+        self::assertSame(TenantSelection::DENIED, TenantSelection::resolve([$this->link('a.example', 'manager', 'review')])['mode']);
+    }
+
+    public function testTwoUsersInTheSameTenantCountOnceAndCompanyAccessWins(): void
+    {
+        $r = TenantSelection::resolve([$this->link('a.example', 'user'), $this->link('a.example', 'manager')]);
+        self::assertSame(TenantSelection::DIRECT, $r['mode']);
+        self::assertCount(1, $r['tenants']);
+        self::assertTrue($r['tenants'][0]['company_access']);
     }
 
     public function testRequestedTenantWithoutLinkIsDenied(): void

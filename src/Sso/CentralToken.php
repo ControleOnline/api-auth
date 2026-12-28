@@ -19,7 +19,7 @@ final class CentralToken
         }
     }
 
-    public function issue(string $identityId, string $tenantHost, string $role, ?int $legacyUserId = null, ?int $now = null): string
+    public function issue(string $identityId, string $tenantHost, string $role, ?int $legacyUserId = null, ?int $now = null, ?int $peopleId = null, bool $companyAccess = false): string
     {
         $now ??= time();
         $claims = [
@@ -34,6 +34,10 @@ final class CentralToken
         if ($legacyUserId !== null) {
             $claims['uid'] = $legacyUserId;
         }
+        if ($peopleId !== null) {
+            $claims['people'] = $peopleId; // the natural person of the user in that tenant
+        }
+        $claims['company_access'] = $companyAccess; // false: logs in to the tenant, reaches no company
         $head = self::b64(json_encode(['alg' => 'HS256', 'typ' => 'JWT'], JSON_THROW_ON_ERROR));
         $body = self::b64(json_encode($claims, JSON_THROW_ON_ERROR));
 
