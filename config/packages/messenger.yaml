@@ -1,7 +1,3 @@
+# Messenger only backs the scheduler (src/Schedule.php); api-auth has no async business messages.
 framework:
-    messenger:
-        transports:
-            async: '%env(MESSENGER_TRANSPORT_DSN)%'
-
-        routing:
-            'ControleOnline\Message\*': async
+    messenger: ~
