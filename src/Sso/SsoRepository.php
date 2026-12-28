@@ -1,0 +1,123 @@
+<?php
+
+namespace App\Sso;
+
+use Doctrine\DBAL\Connection;
+
+/** Reads/writes the central model on the Supabase Postgres connection. */
+class SsoRepository
+{
+    public function __construct(private Connection $connection) {}
+
+    /** @return array{id:string,auth_user_id:?string,email:?string,phone:?string,status:string}|null */
+    public function findIdentity(string $type, string $value): ?array
+    {
+        if ($type !== 'email') {
+            return null; // the login is always an e-mail
+        }
+        $row = $this->connection->fetchAssociative(
+            'SELECT id, auth_user_id, email, phone, status FROM sso_identity WHERE lower(email) = :v',
+            ['v' => $value]
+        );
+
+        return $row ?: null;
+    }
+
+    /**
+     * Identity whose legacy login (a non-e-mail username) in this tenant matches. Null when absent OR ambiguous.
+     * @return array{id:string,auth_user_id:?string,email:?string,phone:?string,status:string}|null
+     */
+    public function findIdentityByLegacyLogin(string $tenantHost, string $legacyLogin): ?array
+    {
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT DISTINCT i.id, i.auth_user_id, i.email, i.phone, i.status FROM sso_identity i
+               JOIN sso_tenant_link l ON l.identity_id = i.id
+              WHERE l.tenant_host = :h AND lower(l.legacy_login) = lower(:l) LIMIT 2',
+            ['h' => strtolower($tenantHost), 'l' => $legacyLogin]
+        );
+
+        return count($rows) === 1 ? $rows[0] : null;
+    }
+
+    /** @return array{identity_id:string}|null */
+    public function findLinkByLegacyUser(string $tenantHost, int $legacyUserId): ?array
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT identity_id FROM sso_tenant_link WHERE tenant_host = :h AND legacy_user_id = :u LIMIT 1',
+            ['h' => strtolower($tenantHost), 'u' => $legacyUserId]
+        );
+
+        return $row ?: null;
+    }
+
+    public function tenantIdFor(string $tenantHost): ?string
+    {
+        $v = $this->connection->fetchOne(
+            'SELECT tenant_id FROM sso_tenant_link WHERE tenant_host = :h AND tenant_id IS NOT NULL LIMIT 1',
+            ['h' => strtolower($tenantHost)]
+        );
+
+        return $v === false ? null : (string) $v;
+    }
+
+    public function createIdentity(string $email, string $authUserId, bool $technical, ?string $batch = null): string
+    {
+        return (string) $this->connection->fetchOne(
+            'INSERT INTO sso_identity (email, auth_user_id, technical_email, migration_batch) VALUES (:e, :a, :t, :b) RETURNING id',
+            ['e' => $email, 'a' => $authUserId, 't' => $technical ? 'true' : 'false', 'b' => $batch]
+        );
+    }
+
+    /** Idempotent by (identity, tenant, legacy user). Returns true when a row was created. */
+    public function upsertLink(string $identityId, string $tenantHost, ?string $tenantId, int $legacyUserId, ?int $peopleId, ?string $legacyLogin, string $role, string $status = 'active', ?string $batch = null): bool
+    {
+        return 1 === $this->connection->executeStatement(
+            'INSERT INTO sso_tenant_link (identity_id, tenant_host, tenant_id, legacy_user_id, people_id, legacy_login, role, status, migration_batch)
+             VALUES (:i, :h, :t, :u, :p, :l, :r, :s, :b) ON CONFLICT (identity_id, tenant_host, legacy_user_id) DO NOTHING',
+            ['i' => $identityId, 'h' => strtolower($tenantHost), 't' => $tenantId, 'u' => $legacyUserId, 'p' => $peopleId, 'l' => $legacyLogin, 'r' => $role, 's' => $status, 'b' => $batch]
+        );
+    }
+
+    /** @return list<array<string,mixed>> */
+    public function links(string $identityId): array
+    {
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT tenant_host, legacy_user_id, people_id, role, status, is_default FROM sso_tenant_link WHERE identity_id = :id ORDER BY tenant_host, legacy_user_id',
+            ['id' => $identityId]
+        );
+        foreach ($rows as &$row) {
+            $row['is_default'] = (bool) $row['is_default'];
+        }
+
+        return $rows;
+    }
+
+    public function setDefault(string $identityId, string $tenantHost): void
+    {
+        $this->connection->transactional(function () use ($identityId, $tenantHost): void {
+            $this->connection->executeStatement('UPDATE sso_tenant_link SET is_default = false WHERE identity_id = :id', ['id' => $identityId]);
+            $this->connection->executeStatement(
+                'UPDATE sso_tenant_link SET is_default = true, updated_at = now() WHERE id = (SELECT id FROM sso_tenant_link WHERE identity_id = :id AND tenant_host = :h AND status = \'active\' ORDER BY legacy_user_id LIMIT 1)',
+                ['id' => $identityId, 'h' => strtolower($tenantHost)]
+            );
+        });
+    }
+
+    /** Revoking cuts access to the tenant and keeps the central identity (api-auth#5). */
+    public function revoke(string $identityId, string $tenantHost, string $actor): void
+    {
+        $this->connection->executeStatement(
+            'UPDATE sso_tenant_link SET status = \'revoked\', is_default = false, updated_at = now() WHERE identity_id = :id AND tenant_host = :h',
+            ['id' => $identityId, 'h' => strtolower($tenantHost)]
+        );
+        $this->audit($actor, 'link.revoke', $identityId, $tenantHost);
+    }
+
+    public function audit(string $actor, string $action, ?string $identityId, ?string $tenantHost, array $detail = []): void
+    {
+        $this->connection->executeStatement(
+            'INSERT INTO sso_audit (actor, action, identity_id, tenant_host, detail) VALUES (:a, :ac, :i, :t, :d)',
+            ['a' => $actor, 'ac' => $action, 'i' => $identityId, 't' => $tenantHost, 'd' => json_encode($detail, JSON_THROW_ON_ERROR)]
+        );
+    }
+}

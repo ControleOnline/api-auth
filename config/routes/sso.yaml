@@ -1,0 +1,4 @@
+# Central login (api-auth#5): /sso/login, /sso/select, /sso/register
+sso_controllers:
+    resource: ../../src/Sso/SsoController.php
+    type: attribute

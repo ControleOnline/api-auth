@@ -24,6 +24,34 @@ services:
         resource: "../src/*"
         exclude: "../src/{DependencyInjection,Entity,Resource,Migrations,Library,Tests,Kernel.php}"
 
+    # SSO central model (api-auth#5): tokens and Supabase client take scalar arguments from env
+    app.sso.token:
+        class: App\Sso\CentralToken
+        arguments:
+            $secret: '%env(SSO_TOKEN_SECRET)%'
+            $ttlSeconds: 900
+    app.sso.ticket:
+        class: App\Sso\CentralToken
+        arguments:
+            $secret: '%env(SSO_TICKET_SECRET)%'
+            $ttlSeconds: 300
+    App\Sso\CentralToken: '@app.sso.token'
+    App\Sso\SupabasePasswordClient:
+        arguments:
+            $supabaseUrl: '%env(SUPABASE_URL)%'
+            $anonKey: '%env(SUPABASE_ANON_KEY)%'
+    App\Sso\SupabaseAdminClient:
+        arguments:
+            $supabaseUrl: '%env(SUPABASE_URL)%'
+            $serviceKey: '%env(SUPABASE_SERVICE_KEY)%'
+    App\Sso\SsoService:
+        arguments:
+            $tokens: '@app.sso.token'
+            $tickets: '@app.sso.ticket'
+    App\Sso\SsoController:
+        arguments:
+            $serviceKey: '%env(SSO_SERVICE_KEY)%'
+
     # controllers are imported separately to make sure services can be injected
     # as action arguments even if you don't extend any base controller class
     App\Controller\:
