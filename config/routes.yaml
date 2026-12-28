@@ -1,14 +1,5 @@
-#index:
-#    path: /
-#    controller: App\Controller\DefaultController::index
-# authentication_token:
-#     path   : /authentication_token
-#     methods: ['POST']
-
-graphiql:
-    path      : /docs/graphiql
-    controller: api_platform.graphql.action.graphiql
-
-graphql_playground:
-    path      : /docs/graphql_playground
-    controller: api_platform.graphql.action.graphql_playground
+# api-auth routes (api-auth#5). Everything is declared explicitly here and in
+# config/routes/*.yaml: SSO, health and the route index at GET /.
+service_controllers:
+    resource: ../src/Controller/
+    type: attribute

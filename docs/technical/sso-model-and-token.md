@@ -32,7 +32,10 @@ Segredos (`SSO_TOKEN_SECRET`, `SSO_TICKET_SECRET` com ≥ 32 bytes, `SUPABASE_UR
 
 ## Ainda fora desta entrega
 - Refresh/logout central, rate limit do `/sso/login`, tela de vínculos e tenant padrão.
-- Enxugar o fork (remover módulos e endpoints que não são de auth) e mover a hospedagem para o plano compartilhado da Locaweb (complementos do Luiz em api-auth#5).
+- Mover a hospedagem para o plano compartilhado da Locaweb, fora do VPS vps66769 (complemento do Luiz em api-auth#5): depende de DevOps/humano (painel Locaweb).
+
+## Superfície do serviço
+O fork é enxuto: só `GET /` (lista de rotas), `GET|HEAD /health` e `POST /sso/{login,select,register}`. Sem API Platform, ORM nem módulos de negócio; `tests/RouteSurfaceTest.php` trava essa lista.
 
 ## Cadastro (servidor a servidor): `POST /sso/register`
 `Authorization: Bearer <SSO_SERVICE_KEY>` (≥ 32 bytes; sem a chave configurada = sempre 401). Corpo: `{tenant_host, tenant_id?, login, email?, legacy_user_id, people_id, roles?, password?}`.
