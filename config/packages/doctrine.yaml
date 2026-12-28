@@ -17,22 +17,4 @@ doctrine:
         mapping_types:
             enum: string
 
-    orm:
-        dql:
-            string_functions:
-                find_in_set: DoctrineExtensions\Query\Mysql\FindInSet
-            numeric_functions:
-                acos: DoctrineExtensions\Query\Mysql\Acos
-                cos: DoctrineExtensions\Query\Mysql\Cos
-                sin: DoctrineExtensions\Query\Mysql\Sin
-                pi: DoctrineExtensions\Query\Mysql\Pi
-                rand: DoctrineExtensions\Query\Mysql\Rand
-        naming_strategy: doctrine.orm.naming_strategy.underscore
-        auto_mapping: true
-        mappings:
-            App:
-                is_bundle: false
-                type: attribute
-                dir: "%kernel.project_dir%/src/Entity"
-                prefix: 'App\Entity'
-                alias: App
+    # DBAL only: the SSO repository speaks SQL to Supabase Postgres, no ORM entities.
