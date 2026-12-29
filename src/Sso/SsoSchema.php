@@ -170,6 +170,35 @@ SQL;
             tenant_host text NULL,
             detail jsonb NULL
         )',
+        // Central session (app-community#2331): rotating refresh tokens, one family per login/app. Only the
+        // sha256 of the opaque token is stored; a reused (already rotated) token revokes its whole family.
+        'CREATE TABLE IF NOT EXISTS sso_session (
+            id bigserial PRIMARY KEY,
+            identity_id uuid NOT NULL,
+            family uuid NOT NULL,
+            token_hash text NOT NULL UNIQUE,
+            tenant_host text NULL,
+            company_id bigint NULL,
+            client text NOT NULL,
+            expires_at timestamptz NOT NULL,
+            family_expires_at timestamptz NOT NULL,
+            used_at timestamptz NULL,
+            revoked_at timestamptz NULL,
+            created_at timestamptz NOT NULL DEFAULT now()
+        )',
+        'CREATE INDEX IF NOT EXISTS sso_session_family_idx ON sso_session (family)',
+        'CREATE INDEX IF NOT EXISTS sso_session_identity_idx ON sso_session (identity_id)',
+        // One-time code that hands a session from sso.controleonline.com to an app (bound to the return URL).
+        'CREATE TABLE IF NOT EXISTS sso_handoff (
+            code_hash text PRIMARY KEY,
+            identity_id uuid NOT NULL,
+            redirect_uri text NOT NULL,
+            tenant_host text NOT NULL,
+            company_id bigint NULL,
+            expires_at timestamptz NOT NULL,
+            used_at timestamptz NULL,
+            created_at timestamptz NOT NULL DEFAULT now()
+        )',
     ];
 
     /**
