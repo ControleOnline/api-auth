@@ -113,6 +113,120 @@ class SsoRepository
         $this->audit($actor, 'link.revoke', $identityId, $tenantHost);
     }
 
+    /** @return array{id:string,auth_user_id:?string,email:?string,phone:?string,status:string}|null */
+    public function findIdentityById(string $identityId): ?array
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT id, auth_user_id, email, phone, status FROM sso_identity WHERE id::text = :id',
+            ['id' => $identityId]
+        );
+
+        return $row ?: null;
+    }
+
+    /**
+     * Replaces the operable companies of one tenant user (every link of that legacy user in that tenant).
+     * @param list<array{people_id:int,role:string}> $companies already filtered to operable roles
+     */
+    public function replaceCompanyLinks(string $tenantHost, int $legacyUserId, array $companies): void
+    {
+        $params = ['h' => strtolower($tenantHost), 'u' => $legacyUserId];
+        $this->connection->transactional(function () use ($params, $companies): void {
+            $this->connection->executeStatement(
+                'DELETE FROM sso_company_link WHERE tenant_link_id IN (SELECT id FROM sso_tenant_link WHERE tenant_host = :h AND legacy_user_id = :u)',
+                $params
+            );
+            foreach ($companies as $company) {
+                $this->connection->executeStatement(
+                    'INSERT INTO sso_company_link (tenant_link_id, company_people_id, role)
+                     SELECT id, :c, :r FROM sso_tenant_link WHERE tenant_host = :h AND legacy_user_id = :u
+                     ON CONFLICT (tenant_link_id, company_people_id) DO NOTHING',
+                    $params + ['c' => $company['people_id'], 'r' => $company['role']]
+                );
+            }
+        });
+    }
+
+    /**
+     * Operable companies the identity reaches in EVERY tenant, with the domains of each company taken from the
+     * people_domain projection. Only active tenant links and active company links count (fail-closed).
+     * @return list<array<string,mixed>>
+     */
+    public function companiesFor(string $identityId): array
+    {
+        return $this->connection->fetchAllAssociative(
+            'SELECT l.tenant_host, l.legacy_user_id, l.people_id AS person_id, c.company_people_id, c.role,
+                    d.domain, d.domain_type, d.app_type, d.api_domain, d.company_name
+               FROM sso_tenant_link l
+               JOIN sso_company_link c ON c.tenant_link_id = l.id AND c.status = \'active\'
+               LEFT JOIN sso_people_domain d ON d.tenant_host = l.tenant_host AND d.people_id = c.company_people_id
+              WHERE l.identity_id = :id AND l.status = \'active\'
+              ORDER BY l.tenant_host, c.company_people_id, l.legacy_user_id, d.domain',
+            ['id' => $identityId]
+        );
+    }
+
+    /** @return array<string,mixed>|null the projection row of an accessed domain */
+    public function findDomain(string $domain): ?array
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT domain, tenant_host, people_id, company_name, domain_type, app_type, api_domain, theme FROM sso_people_domain WHERE domain = :d',
+            ['d' => strtolower(trim($domain))]
+        );
+        if (!$row) {
+            return null;
+        }
+        $row['people_id'] = (int) $row['people_id'];
+        $row['theme'] = is_string($row['theme']) ? json_decode($row['theme'], true) : null;
+
+        return $row;
+    }
+
+    /**
+     * Replaces the projection of one tenant with what the control plane sent. A domain that the control plane
+     * moved from another tenant is moved here too (the control plane guarantees global uniqueness).
+     * @param list<array{domain:string,people_id:int,company_name:?string,domain_type:string,app_type:?string,api_domain:?string,theme:?array}> $domains
+     */
+    public function replaceDomains(string $tenantHost, array $domains): void
+    {
+        $host = strtolower($tenantHost);
+        $this->connection->transactional(function () use ($host, $domains): void {
+            $this->connection->executeStatement('DELETE FROM sso_people_domain WHERE tenant_host = :h', ['h' => $host]);
+            foreach ($domains as $d) {
+                $this->connection->executeStatement(
+                    'INSERT INTO sso_people_domain (domain, tenant_host, people_id, company_name, domain_type, app_type, api_domain, theme, synced_at)
+                     VALUES (:d, :h, :p, :n, :t, :a, :api, CAST(:th AS jsonb), now())
+                     ON CONFLICT (domain) DO UPDATE SET tenant_host = EXCLUDED.tenant_host, people_id = EXCLUDED.people_id,
+                        company_name = EXCLUDED.company_name, domain_type = EXCLUDED.domain_type, app_type = EXCLUDED.app_type,
+                        api_domain = EXCLUDED.api_domain, theme = EXCLUDED.theme, synced_at = now()',
+                    ['d' => $d['domain'], 'h' => $host, 'p' => $d['people_id'], 'n' => $d['company_name'], 't' => $d['domain_type'],
+                        'a' => $d['app_type'], 'api' => $d['api_domain'], 'th' => $d['theme'] === null ? null : json_encode($d['theme'], JSON_THROW_ON_ERROR)]
+                );
+            }
+        });
+    }
+
+    /** Counts one hit in a fixed window and returns the hits of the current window. */
+    public function hit(string $bucket, int $windowSeconds): int
+    {
+        return (int) $this->connection->fetchOne(
+            'INSERT INTO sso_rate_limit (bucket, window_start, hits) VALUES (:b, now(), 1)
+             ON CONFLICT (bucket) DO UPDATE SET
+                hits = CASE WHEN sso_rate_limit.window_start < now() - make_interval(secs => CAST(:w AS double precision)) THEN 1 ELSE sso_rate_limit.hits + 1 END,
+                window_start = CASE WHEN sso_rate_limit.window_start < now() - make_interval(secs => CAST(:w AS double precision)) THEN now() ELSE sso_rate_limit.window_start END
+             RETURNING hits',
+            ['b' => $bucket, 'w' => $windowSeconds]
+        );
+    }
+
+    public function purgeRateLimits(int $olderThanSeconds): void
+    {
+        $this->connection->executeStatement(
+            'DELETE FROM sso_rate_limit WHERE window_start < now() - make_interval(secs => CAST(:w AS double precision))',
+            ['w' => $olderThanSeconds]
+        );
+    }
+
     public function audit(string $actor, string $action, ?string $identityId, ?string $tenantHost, array $detail = []): void
     {
         $this->connection->executeStatement(
