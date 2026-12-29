@@ -9,6 +9,7 @@ class SsoRepository
 {
     use IdentityEmailStore;
     use TenantLinkSyncStore;
+    use CentralSessionStore;
 
     public function __construct(private Connection $connection) {}
 

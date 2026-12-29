@@ -77,15 +77,25 @@ Todas com `Authorization: Bearer <token central>` e rate limit por IP e por e-ma
 
 **Configuração Supabase (DevOps):** o template de e-mail de OTP/magic link precisa conter `{{ .Token }}`. Para um e-mail novo, o OTP cria no Supabase uma conta auxiliar sem senha; ela não entra no auth central (o login sempre passa pelas tabelas acima).
 
+## Sessão central (app-community#2331, SSO 3/5)
+Tabelas `sso_session` (refresh token opaco, só o sha256 é gravado, uma *família* por login/app) e `sso_handoff` (código de uso único).
+- `POST /sso/login` e `POST /sso/select` com `status: ok` também devolvem `refresh_token` (família do próprio SSO, `client = sso`).
+- `POST /sso/refresh` `{refresh_token, tenant?, company?}` → `200 {status: ok, token, refresh_token, tenant, company?}`; senão `401 denied`. O refresh token **gira** a cada uso. Reusar um token já girado revoga a família inteira (auditoria `session.reuse`). Validade: 14 dias sem uso, 30 dias no máximo por família. Cada refresh relê os vínculos vivos (`SsoService::grant`, mesma regra do select/switch): vínculo revogado ou identidade desativada encerram a sessão no próximo refresh. Um `tenant`/`company` negado não consome o token.
+- `POST /sso/handoff` `{refresh_token (família sso), redirect_uri, tenant?, company?}` → `200 {status: ok, code, expires_in: 60}`; senão `403`. Só o front `sso.controleonline.com` chama. O `redirect_uri` precisa ser `https` com host na projeção `people_domain` ou em `SSO_RETURN_HOSTS` (lista separada por vírgula; `http` só para `localhost`/`127.0.0.1`). Também são recusados usuário/senha na URL e fragmento.
+- `POST /sso/exchange` `{code, redirect_uri}` → `200 {status: ok, token, refresh_token, tenant, company?}` (família nova do app, `client` = host do retorno); senão `403`. O código vale uma vez, por 60 s, e só com o **mesmo** `redirect_uri`. O token nunca viaja na URL: o app recebe `?code=` no retorno e troca o código aqui.
+- `POST /sso/logout` `{refresh_token, scope: local|all}` → sempre `200 {status: ok}`. `local` encerra só a família (este app, que continua com os outros). `all` é o logout central e encerra todas as sessões da pessoa. O token de acesso já emitido vale até o `exp` (≤ 15 min).
+- `GET /sso/return-check?redirect_uri=` → `{status: allowed|blocked}`. Público: o front mostra "Retorno bloqueado" antes do login.
+- Respostas com token levam `Cache-Control: no-store`. Rate limit de 30 por IP a cada 5 min em refresh, handoff e exchange.
+
 ## Ainda fora desta entrega
-- Refresh/logout central, tela de vínculos e tenant padrão.
+- Tela de vínculos e tenant padrão.
 - Promover um vínculo `review` para `active` (prova de posse do e-mail pelo usuário do tenant ou decisão humana).
 - `CORS_ALLOW_ORIGIN` restrito aos apps (recomendação de Security): é configuração do servidor (DevOps); o padrão do `.env` ainda é `*`.
 - O lado do Multitenancy que envia a projeção para `POST /sso/domains` (SSO 2/5). O lado do tenant (`/sso/register`, `/sso/sync`, `/sso/reconcile`) é da api-community#1064 (SSO 4/5).
 - Mover a hospedagem para o plano compartilhado da Locaweb, fora do VPS vps66769 (complemento do Luiz em api-auth#5): depende de DevOps/humano (painel Locaweb).
 
 ## Superfície do serviço
-O fork é enxuto: só `GET /` (lista de rotas), `GET|HEAD /health`, `GET /sso/{companies,emails,merges}`, `POST /sso/{login,select,switch,register,sync,reconcile,domains,emails,recover}`, `POST /sso/emails/{confirm,primary,remove}`, `POST /sso/recover/confirm` e `POST /sso/merges/decide`. Sem API Platform, ORM nem módulos de negócio; `tests/RouteSurfaceTest.php` trava essa lista. O `public/.htaccess` não tem proxy nem WebSocket (o proxy herdado para `ws://localhost:8080` saiu); `tests/HtaccessSurfaceTest.php` trava isso, porque o Apache age antes do Symfony.
+O fork é enxuto: só `GET /` (lista de rotas), `GET|HEAD /health`, `GET /sso/{companies,emails,merges,return-check}`, `POST /sso/{login,select,switch,register,sync,reconcile,domains,emails,recover,refresh,handoff,exchange,logout}`, `POST /sso/emails/{confirm,primary,remove}`, `POST /sso/recover/confirm` e `POST /sso/merges/decide`. Sem API Platform, ORM nem módulos de negócio; `tests/RouteSurfaceTest.php` trava essa lista. O `public/.htaccess` não tem proxy nem WebSocket (o proxy herdado para `ws://localhost:8080` saiu); `tests/HtaccessSurfaceTest.php` trava isso, porque o Apache age antes do Symfony.
 
 ## Cadastro (servidor a servidor): `POST /sso/register`
 `Authorization: Bearer <chave do tenant>`. **Uma chave por tenant**: `SSO_SERVICE_KEYS` é um JSON `{"<tenant_host>": "<chave>"}` (cada chave ≥ 32 bytes). Chave desconhecida = `401`; chave usada com outro `tenant_host` no corpo = `403`. Sem chaves configuradas = sempre 401. A antiga `SSO_SERVICE_KEY` única não é mais lida.
