@@ -8,6 +8,7 @@ use Doctrine\DBAL\Connection;
 class SsoRepository
 {
     use IdentityEmailStore;
+    use TenantLinkSyncStore;
 
     public function __construct(private Connection $connection) {}
 
@@ -129,7 +130,7 @@ class SsoRepository
     public function revoke(string $identityId, string $tenantHost, string $actor): void
     {
         $this->connection->executeStatement(
-            'UPDATE sso_tenant_link SET status = \'revoked\', is_default = false, updated_at = now() WHERE identity_id = :id AND tenant_host = :h',
+            'UPDATE sso_tenant_link SET revoked_from = status, status = \'revoked\', is_default = false, updated_at = now() WHERE identity_id = :id AND tenant_host = :h AND status <> \'revoked\'',
             ['id' => $identityId, 'h' => strtolower($tenantHost)]
         );
         $this->audit($actor, 'link.revoke', $identityId, $tenantHost);

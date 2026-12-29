@@ -29,4 +29,23 @@ final class OperableRole
 
         return self::PLAIN_USER;
     }
+
+    /**
+     * `companies: [{people_id, role}]` reported by a tenant, filtered to operable roles: a customer/provider of
+     * the commercial chain never becomes an operable company (api-auth#5).
+     * @return list<array{people_id:int,role:string}>
+     */
+    public static function companies(mixed $companies): array
+    {
+        $out = [];
+        foreach (is_array($companies) ? $companies : [] as $company) {
+            $id = is_array($company) ? filter_var($company['people_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false;
+            $role = is_array($company) ? strtolower(trim((string) ($company['role'] ?? ''))) : '';
+            if ($id !== false && self::isOperable($role) && !isset($out[$id])) {
+                $out[$id] = ['people_id' => $id, 'role' => $role];
+            }
+        }
+
+        return array_values($out);
+    }
 }
