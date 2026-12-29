@@ -45,12 +45,24 @@ class SupabaseAdminClient
         return $this->post('/auth/v1/admin/users', $body);
     }
 
-    private function post(string $path, array $body): string
+    /**
+     * New password of the account that holds a credential, after the person proved possession of one of her
+     * verified e-mails (recovery by any verified address, api-auth#5).
+     */
+    public function updatePassword(string $authUserId, string $password): void
+    {
+        if (!preg_match('/^[0-9a-f-]{36}$/i', $authUserId)) {
+            throw new \InvalidArgumentException('Invalid auth user id.');
+        }
+        $this->post('/auth/v1/admin/users/' . $authUserId, ['password' => $password], 'PUT');
+    }
+
+    private function post(string $path, array $body, string $method = 'POST'): string
     {
         if ($this->serviceKey === '') {
             throw new \RuntimeException('SUPABASE_SERVICE_KEY is not configured.');
         }
-        $response = $this->http->request('POST', rtrim($this->supabaseUrl, '/') . $path, [
+        $response = $this->http->request($method, rtrim($this->supabaseUrl, '/') . $path, [
             'headers' => ['apikey' => $this->serviceKey, 'Authorization' => 'Bearer ' . $this->serviceKey],
             'json' => $body,
         ]);

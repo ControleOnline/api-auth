@@ -4,24 +4,15 @@ namespace App\Tests\Sso;
 
 use App\Sso\SsoRepository;
 
-/** Minimal in-memory central model, enough to replay the takeover attack end to end. */
+/** Minimal in-memory central model, enough to replay the takeover attack and the 3 e-mails proof end to end. */
 final class InMemorySsoRepository extends SsoRepository
 {
+    use InMemoryIdentityEmails;
+
     private array $identities = [];
     private array $links = [];
 
     public function __construct() {}
-
-    public function findIdentity(string $type, string $value): ?array
-    {
-        foreach ($this->identities as $identity) {
-            if ($identity['email'] === $value) {
-                return $identity;
-            }
-        }
-
-        return null;
-    }
 
     public function findLinkByLegacyUser(string $tenantHost, int $legacyUserId): ?array
     {
@@ -42,7 +33,8 @@ final class InMemorySsoRepository extends SsoRepository
     public function createIdentity(string $email, string $authUserId, bool $technical, ?string $batch = null): string
     {
         $id = 'identity-' . (count($this->identities) + 1);
-        $this->identities[] = ['id' => $id, 'auth_user_id' => $authUserId, 'email' => $email, 'phone' => null, 'status' => 'active'];
+        $this->identities[] = ['id' => $id, 'auth_user_id' => $authUserId, 'email' => $email, 'phone' => null, 'status' => 'active', 'technical' => $technical];
+        $this->emails[] = ['identity_id' => $id, 'email' => $email, 'auth_user_id' => $authUserId, 'is_primary' => true, 'verified' => true, 'source' => 'identity'];
 
         return $id;
     }

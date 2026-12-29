@@ -20,6 +20,11 @@ O api-auth só tem o que o login único precisa. Não instala API Platform, ORM,
 | GET | `/sso/companies` | empresas da pessoa em **todos** os tenants, com domínio/API de cada; `?domain=` devolve a `main` (empresa do domínio acessado) |
 | POST | `/sso/switch` | troca a currentCompany (inclusive de tenant): novo token do tenant da empresa, ou 403 sem vínculo |
 | POST | `/sso/domains` | projeção somente-leitura do `people_domain`, enviada só pelo control plane do Multitenancy (`SSO_CONTROL_PLANE_KEY`) |
+| GET/POST | `/sso/emails` | e-mails verificados da pessoa (N e-mails, um ID); POST manda o código para um e-mail novo |
+| POST | `/sso/emails/confirm` | prova de posse; e-mail de outra pessoa abre disputa (`review`) |
+| POST | `/sso/emails/primary`, `/sso/emails/remove` | troca de principal / remoção, com reautenticação |
+| POST | `/sso/recover`, `/sso/recover/confirm` | recuperação de senha por qualquer e-mail verificado |
+| GET/POST | `/sso/merges`, `/sso/merges/decide` | decisão humana das junções de identidade (control plane) |
 
 Qualquer outra rota responde 404. O teste `tests/RouteSurfaceTest.php` quebra o build se aparecer rota nova fora dessa lista. Modelo e contrato do token: [docs/technical/sso-model-and-token.md](docs/technical/sso-model-and-token.md).
 

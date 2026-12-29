@@ -1,4 +1,8 @@
-# Central login (api-auth#5): /sso/login, /sso/select, /sso/register
+# Central login (api-auth#5): /sso/login, /sso/select, /sso/register, /sso/companies, /sso/switch, /sso/domains
 sso_controllers:
     resource: ../../src/Sso/SsoController.php
+    type: attribute
+# N verified e-mails per person: /sso/emails*, /sso/recover*, /sso/merges* (api-auth#5, Luiz 28/12)
+sso_identity_controllers:
+    resource: ../../src/Sso/SsoIdentityController.php
     type: attribute

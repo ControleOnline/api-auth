@@ -29,6 +29,12 @@ final class ServiceKeyRing
         }
     }
 
+    /** Multitenancy control-plane key (SSO_CONTROL_PLANE_KEY): unset or shorter than 32 bytes = always false. */
+    public static function matchesControlPlane(string $configured, string $presented): bool
+    {
+        return strlen($configured) >= self::MIN_KEY_LENGTH && hash_equals($configured, $presented);
+    }
+
     /** The tenant_host bound to the presented key, or null. Compares against every key (no early exit). */
     public function hostFor(string $presented): ?string
     {

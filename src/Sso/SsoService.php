@@ -5,9 +5,9 @@ namespace App\Sso;
 /** Login and tenant selection use cases (api-auth#5). Fail-closed on every doubt. */
 class SsoService
 {
-    private const TICKET_TENANT = '_select';
+    private const TICKET_TENANT = SessionIdentity::TICKET_TENANT;
     /** Address that never exists: keeps the Supabase round trip when the identity is unknown (same timing). */
-    private const TIMING_DECOY = 'decoy@usuarios.controleonline.com';
+    public const TIMING_DECOY = 'decoy@usuarios.controleonline.com';
 
     public function __construct(
         private SsoRepository $repository,
@@ -28,18 +28,16 @@ class SsoService
         }
         if ($key === null) {
             // A legacy login that is not an e-mail (its identity holds a technical e-mail) resolves only inside a tenant.
-            $identity = $tenantHost ? $this->repository->findIdentityByLegacyLogin($tenantHost, trim($loginKey)) : null;
-            $key = ['type' => 'email', 'value' => $identity['email'] ?? null ? strtolower((string) $identity['email']) : self::TIMING_DECOY];
+            $legacy = $tenantHost ? $this->repository->findIdentityByLegacyLogin($tenantHost, trim($loginKey)) : null;
+            $email = $legacy['email'] ?? null ? strtolower((string) $legacy['email']) : self::TIMING_DECOY;
         } else {
-            $identity = $this->repository->findIdentity($key['type'], $key['value']);
+            $email = $key['value'];
         }
+        // Any verified e-mail of the person resolves to the same identity (api-auth#5, N e-mails per person).
         // The password is checked even when the identity is unknown or disabled, so the response time does not
         // tell whether an account exists (Security, api-auth#5). The answer is the same as a wrong password.
-        $authId = $this->passwords->verify($key['type'], $key['value'], $password);
-        if ($identity === null || $identity['status'] !== 'active' || $identity['email'] === null) {
-            return ['status' => 'denied'];
-        }
-        if ($authId === null || ($identity['auth_user_id'] !== null && $identity['auth_user_id'] !== $authId)) {
+        $identity = SessionIdentity::checkPassword($this->repository, $this->passwords, $email, $password, self::TIMING_DECOY);
+        if ($identity === null) {
             return ['status' => 'denied'];
         }
         $selection = TenantSelection::resolve($this->repository->links($identity['id']));
@@ -193,17 +191,7 @@ class SsoService
     /** Central identity of a valid session token whose identity is still active; null = denied. */
     private function identityFromToken(string $bearer, ?array &$claims = null): ?string
     {
-        try {
-            $claims = $this->tokens->verifyAnyTenant($bearer);
-        } catch (\DomainException) {
-            return null;
-        }
-        if ($claims['tenant'] === self::TICKET_TENANT) {
-            return null;
-        }
-        $identity = $this->repository->findIdentityById((string) $claims['sub']);
-
-        return $identity !== null && $identity['status'] === 'active' ? $identity['id'] : null;
+        return SessionIdentity::resolve($this->tokens, $this->repository, $bearer, $claims);
     }
 
     /**
