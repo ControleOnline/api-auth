@@ -6,22 +6,27 @@ API do SSO em auth.controleonline.com: fork do [api-community](https://github.co
 - Banco e conexão: [docs/technical/database-supabase.md](docs/technical/database-supabase.md)
 - Wiki: https://github.com/ControleOnline/api-auth/wiki
 
-### Cadastro inicial (auto-cadastro)
+## Superfície (fork enxuto, api-auth#5)
 
-Os endpoints públicos de cadastro inicial aceitos pelo backend são:
+O api-auth só tem o que o login único precisa. Não instala API Platform, ORM, Twig nem os módulos de negócio do api-community (produtos, pedidos, financeiro, pessoas etc.). Rotas expostas:
 
-- `POST /create-account`
-- `POST /users/create-account` (compatibilidade com front-end legado)
+| Método | Rota | Uso |
+| --- | --- | --- |
+| GET | `/` | lista as rotas deste serviço (prova pública da superfície) |
+| GET, HEAD | `/health` | healthcheck (`controleonline/healthcheck-sdk`) |
+| POST | `/sso/login` | login central (e-mail + senha no Supabase Auth) |
+| POST | `/sso/select` | escolha do tenant quando há vários vínculos |
+| POST | `/sso/register` | cadastro servidor a servidor (uma chave por tenant em `SSO_SERVICE_KEYS`), com as empresas operáveis do usuário |
+| GET | `/sso/companies` | empresas da pessoa em **todos** os tenants, com domínio/API de cada; `?domain=` devolve a `main` (empresa do domínio acessado) |
+| POST | `/sso/switch` | troca a currentCompany (inclusive de tenant): novo token do tenant da empresa, ou 403 sem vínculo |
+| POST | `/sso/domains` | projeção somente-leitura do `people_domain`, enviada só pelo control plane do Multitenancy (`SSO_CONTROL_PLANE_KEY`) |
+| GET/POST | `/sso/emails` | e-mails verificados da pessoa (N e-mails, um ID); POST manda o código para um e-mail novo |
+| POST | `/sso/emails/confirm` | prova de posse; e-mail de outra pessoa abre disputa (`review`) |
+| POST | `/sso/emails/primary`, `/sso/emails/remove` | troca de principal / remoção, com reautenticação |
+| POST | `/sso/recover`, `/sso/recover/confirm` | recuperação de senha por qualquer e-mail verificado |
+| GET/POST | `/sso/merges`, `/sso/merges/decide` | decisão humana das junções de identidade (control plane) |
 
-### Submodules
-[Instalacao e dependencias](https://github.com/ControleOnline/api-community/wiki/Instalacao)
-
-## Public signup compatibility
-
-The main API exposes the legacy public signup route `^/users/create-account$` in `config/packages/security.yaml` so older web clients can reach the current initial registration flow without authentication.
-
-Keep this alias aligned with the canonical `POST /create-account` endpoint in the people module.
-
+Qualquer outra rota responde 404. O teste `tests/RouteSurfaceTest.php` quebra o build se aparecer rota nova fora dessa lista. Modelo e contrato do token: [docs/technical/sso-model-and-token.md](docs/technical/sso-model-and-token.md).
 
 ### Front Ends
 

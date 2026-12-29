@@ -1,58 +1,63 @@
-# Put parameters here that don't need to change on each machine where the app is deployed
-# https://symfony.com/doc/current/best_practices/configuration.html#application-related-configuration
+# api-auth services (api-auth#5): only the central login (src/Sso), the route index
+# and the healthcheck schedule.
 parameters:
     timezone: "%env(APP_TIMEZONE)%"
     app_name: "%env(APP_NAME)%"
 
 services:
-    # default configuration for services in *this* file
     _defaults:
-        autowire: true # Automatically injects dependencies in your services.
-        autoconfigure: true # Automatically registers your services as commands, event subscribers, etc.
+        autowire: true
+        autoconfigure: true
         public: true
-    App\Monolog\Handler\ErrorEmailHandler:
-        arguments:
-            $emailService: '@App\Service\EmailService'
-            $requestStack: '@request_stack'
-            $tokenStorage: '@security.token_storage'
-            $level: 'critical'
-    monolog.activation_strategy.500:
-        alias: App\Monolog\Http500ActivationStrategy
-    # makes classes in src/ available to be used as services
-    # this creates a service per class whose id is the fully-qualified class name
+
     App\:
         resource: "../src/*"
-        exclude: "../src/{DependencyInjection,Entity,Resource,Migrations,Library,Tests,Kernel.php}"
+        exclude: "../src/{Kernel.php}"
 
-    # controllers are imported separately to make sure services can be injected
-    # as action arguments even if you don't extend any base controller class
     App\Controller\:
         resource: "../src/Controller"
         tags: ["controller.service_arguments"]
 
-
-    # MCP module (controleonline/mcp)
-    ControleOnline\Service\McpServerService:
+    # SSO central model (api-auth#5): tokens and Supabase client take scalar arguments from env
+    app.sso.token:
+        class: App\Sso\CentralToken
         arguments:
-            $readOnly: false
-
-    ControleOnline\Service\McpReadQueryProviderInterface:
-        alias: App\Service\McpReadQueryProvider
-
-    ControleOnline\Service\McpWriteOperationProviderInterface:
-        alias: App\Service\McpWriteOperationProvider
-
-    App\Service\McpReadQueryProvider:
+            $secret: '%env(SSO_TOKEN_SECRET)%'
+            $ttlSeconds: 900
+    app.sso.ticket:
+        class: App\Sso\CentralToken
         arguments:
-            $timezone: '%timezone%'
-
-    App\Service\McpOperationalReadQueryProvider:
+            $secret: '%env(SSO_TICKET_SECRET)%'
+            $ttlSeconds: 300
+    App\Sso\CentralToken: '@app.sso.token'
+    App\Sso\SupabasePasswordClient:
         arguments:
-            $timezone: '%timezone%'
-
-    ControleOnline\Controller\McpController:
-        tags: ['controller.service_arguments']
-
-    # Integration queue resolves ControleOnline\Service\{QueueName}Service via container->has(); must be public
-    ControleOnline\Service\McpChatService:
-        public: true
+            $supabaseUrl: '%env(SUPABASE_URL)%'
+            $anonKey: '%env(SUPABASE_ANON_KEY)%'
+    App\Sso\SupabaseAdminClient:
+        arguments:
+            $supabaseUrl: '%env(SUPABASE_URL)%'
+            $serviceKey: '%env(SUPABASE_SERVICE_KEY)%'
+    App\Sso\SsoService:
+        arguments:
+            $tokens: '@app.sso.token'
+            $tickets: '@app.sso.ticket'
+    App\Sso\SsoController:
+        tags: ["controller.service_arguments"]
+        arguments:
+            $serviceKeys: '%env(SSO_SERVICE_KEYS)%'
+            $limiter: '@App\Sso\LoginRateLimiter'
+            $controlPlaneKey: '%env(SSO_CONTROL_PLANE_KEY)%'
+    # N verified e-mails per person, recovery by any of them, merge decisions (api-auth#5, Luiz 28/12)
+    App\Sso\SupabaseEmailOtpClient:
+        arguments:
+            $supabaseUrl: '%env(SUPABASE_URL)%'
+            $anonKey: '%env(SUPABASE_ANON_KEY)%'
+    App\Sso\IdentityEmailService:
+        arguments:
+            $tokens: '@app.sso.token'
+    App\Sso\SsoIdentityController:
+        tags: ["controller.service_arguments"]
+        arguments:
+            $limiter: '@App\Sso\LoginRateLimiter'
+            $controlPlaneKey: '%env(SSO_CONTROL_PLANE_KEY)%'
