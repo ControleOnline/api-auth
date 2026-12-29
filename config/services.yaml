@@ -46,3 +46,5 @@ services:
         tags: ["controller.service_arguments"]
         arguments:
             $serviceKeys: '%env(SSO_SERVICE_KEYS)%'
+            $limiter: '@App\Sso\LoginRateLimiter'
+            $controlPlaneKey: '%env(SSO_CONTROL_PLANE_KEY)%'
