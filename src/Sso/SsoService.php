@@ -109,8 +109,15 @@ class SsoService
      * One e-mail = one central identity: when the e-mail already exists the identity is LINKED to the new
      * tenant/person, never duplicated. A login that is not an e-mail gets a technical e-mail.
      *
+     * The tenant never proved it owns the e-mail it reports, so (api-auth#5, Security rejection):
+     *  - a NEW real e-mail is created by invite: no tenant password, not confirmed until the mailbox owner
+     *    accepts the invite and defines the password;
+     *  - a link to an EXISTING identity enters as `review` (never selected) unless the identity is a
+     *    technical e-mail already linked to this same tenant. Otherwise a tenant user with the victim's
+     *    e-mail would join the victim's identity (or the victim would get links she never asked for).
+     *
      * @param array{tenant_host?:mixed,tenant_id?:mixed,login?:mixed,email?:mixed,legacy_user_id?:mixed,people_id?:mixed,roles?:mixed,password?:mixed} $in
-     * @return array{status:string,identity_id?:string,technical_email?:bool}
+     * @return array{status:string,identity_id?:string,technical_email?:bool,link_status?:string,invited?:bool}
      */
     public function register(array $in): array
     {
@@ -124,7 +131,9 @@ class SsoService
         if ($existing !== null) {
             return ['status' => 'exists', 'identity_id' => $existing['identity_id']]; // idempotent
         }
-        $tenantId = (string) ($in['tenant_id'] ?? '') ?: ($this->repository->tenantIdFor($host) ?? str_replace('.', '-', $host));
+        // The tenant id already stored for this host wins over the body, so a tenant cannot forge another
+        // tenant's technical e-mail (`<login>.<tenantId>@...`) by sending its tenant_id.
+        $tenantId = $this->repository->tenantIdFor($host) ?? ((string) ($in['tenant_id'] ?? '') ?: str_replace('.', '-', $host));
         $email = EmailRule::normalize($login) ?? EmailRule::normalize((string) ($in['email'] ?? ''));
         $technical = $email === null;
         if ($technical) {
@@ -136,12 +145,19 @@ class SsoService
             if ($this->admin === null) {
                 throw new \RuntimeException('Supabase admin client is not configured.');
             }
-            $password = isset($in['password']) && is_string($in['password']) ? $in['password'] : null;
-            $authId = $this->admin->createUser($email, $password, ['tenant' => $host]);
+            $metadata = ['tenant' => $host];
+            if ($technical) {
+                $password = isset($in['password']) && is_string($in['password']) ? $in['password'] : null;
+                $authId = $this->admin->createTechnicalUser($email, $password, $metadata);
+            } else {
+                $authId = $this->admin->inviteUser($email, $metadata); // a tenant password is ignored on purpose
+            }
             $identityId = $this->repository->createIdentity($email, $authId, $technical);
             $created = true;
+            $linkStatus = 'active';
         } else {
             $identityId = $identity['id'];
+            $linkStatus = $technical && $this->linkedToHost($identityId, $host) ? 'active' : 'review';
         }
         $roles = is_array($in['roles'] ?? null) ? $in['roles'] : [];
         $this->repository->upsertLink(
@@ -151,10 +167,28 @@ class SsoService
             $legacyUserId,
             isset($in['people_id']) ? (int) $in['people_id'] : null,
             $technical ? $login : null,
-            OperableRole::pick($roles)
+            OperableRole::pick($roles),
+            $linkStatus
         );
-        $this->repository->audit('sso:register', $created ? 'identity.create' : 'identity.link', $identityId, $host, ['legacy_user_id' => $legacyUserId, 'technical_email' => $technical]);
+        $this->repository->audit('sso:register', $created ? 'identity.create' : 'identity.link', $identityId, $host, ['legacy_user_id' => $legacyUserId, 'technical_email' => $technical, 'link_status' => $linkStatus]);
 
-        return ['status' => $created ? 'created' : 'linked', 'identity_id' => $identityId, 'technical_email' => $technical];
+        return [
+            'status' => $created ? 'created' : 'linked',
+            'identity_id' => $identityId,
+            'technical_email' => $technical,
+            'link_status' => $linkStatus,
+            'invited' => $created && !$technical,
+        ];
+    }
+
+    private function linkedToHost(string $identityId, string $host): bool
+    {
+        foreach ($this->repository->links($identityId) as $link) {
+            if (($link['tenant_host'] ?? '') === $host && ($link['status'] ?? '') === 'active') {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

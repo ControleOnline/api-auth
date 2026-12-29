@@ -9,7 +9,13 @@ use Symfony\Component\Routing\Attribute\Route;
 /** auth.controleonline.com: central login + tenant selection. */
 final class SsoController
 {
-    public function __construct(private SsoService $sso, private string $serviceKey = '') {}
+    private ServiceKeyRing $serviceKeys;
+
+    /** @param string $serviceKeys JSON `{"<tenant_host>": "<key>"}` (SSO_SERVICE_KEYS) */
+    public function __construct(private SsoService $sso, string $serviceKeys = '')
+    {
+        $this->serviceKeys = new ServiceKeyRing($serviceKeys);
+    }
 
     #[Route('/sso/login', name: 'sso_login', methods: ['POST'])]
     public function login(Request $request): JsonResponse
@@ -30,18 +36,23 @@ final class SsoController
     }
 
     /**
-     * Server-to-server: a tenant API reports a user it just created (Authorization: Bearer <SSO_SERVICE_KEY>).
-     * Fail-closed: no configured key = always 401.
+     * Server-to-server: a tenant API reports a user it just created (Authorization: Bearer <its tenant key>).
+     * Fail-closed: unknown key = 401; a key used for another tenant_host than the one it is bound to = 403.
      */
     #[Route('/sso/register', name: 'sso_register', methods: ['POST'])]
     public function register(Request $request): JsonResponse
     {
         $given = preg_match('/^Bearer\s+(\S+)$/i', trim((string) $request->headers->get('Authorization', '')), $m) ? $m[1] : '';
-        if (strlen($this->serviceKey) < 32 || !hash_equals($this->serviceKey, $given)) {
+        $boundHost = $this->serviceKeys->hostFor($given);
+        if ($boundHost === null) {
             return new JsonResponse(['status' => 'denied'], 401);
         }
+        $data = $this->body($request);
+        if (strtolower(trim((string) ($data['tenant_host'] ?? ''))) !== $boundHost) {
+            return new JsonResponse(['status' => 'denied'], 403);
+        }
         try {
-            $result = $this->sso->register($this->body($request));
+            $result = $this->sso->register($data);
         } catch (\Throwable) {
             return new JsonResponse(['status' => 'error'], 502); // details stay in the server log, never in the response
         }
