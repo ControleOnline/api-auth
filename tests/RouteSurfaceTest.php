@@ -18,9 +18,12 @@ final class RouteSurfaceTest extends KernelTestCase
     private const EXPECTED = [
         ['path' => '/', 'methods' => ['GET']],
         ['path' => '/health', 'methods' => ['GET', 'HEAD']],
+        ['path' => '/sso/companies', 'methods' => ['GET']],
+        ['path' => '/sso/domains', 'methods' => ['POST']],
         ['path' => '/sso/login', 'methods' => ['POST']],
         ['path' => '/sso/register', 'methods' => ['POST']],
         ['path' => '/sso/select', 'methods' => ['POST']],
+        ['path' => '/sso/switch', 'methods' => ['POST']],
     ];
 
     protected static function getKernelClass(): string

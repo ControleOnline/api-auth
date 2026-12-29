@@ -59,5 +59,93 @@ final class InMemorySsoRepository extends SsoRepository
         return array_values(array_filter($this->links, static fn (array $l): bool => $l['identity_id'] === $identityId));
     }
 
+    public function findIdentityById(string $identityId): ?array
+    {
+        foreach ($this->identities as $identity) {
+            if ($identity['id'] === $identityId) {
+                return $identity;
+            }
+        }
+
+        return null;
+    }
+
+    public function disableIdentity(string $identityId): void
+    {
+        foreach ($this->identities as &$identity) {
+            if ($identity['id'] === $identityId) {
+                $identity['status'] = 'disabled';
+            }
+        }
+    }
+
+    public function setLinkStatus(string $tenantHost, int $legacyUserId, string $status): void
+    {
+        foreach ($this->links as &$link) {
+            if ($link['tenant_host'] === $tenantHost && $link['legacy_user_id'] === $legacyUserId) {
+                $link['status'] = $status;
+            }
+        }
+    }
+
+    /** @var array<string,list<array{people_id:int,role:string}>> "host#legacyUser" => companies */
+    private array $companies = [];
+    /** @var array<string,array> domain => projection row */
+    private array $domains = [];
+    /** @var array<string,int> */
+    public array $hits = [];
+
+    public function replaceCompanyLinks(string $tenantHost, int $legacyUserId, array $companies): void
+    {
+        $this->companies[$tenantHost . '#' . $legacyUserId] = $companies;
+    }
+
+    public function companiesFor(string $identityId): array
+    {
+        $rows = [];
+        foreach ($this->links($identityId) as $link) {
+            if ($link['status'] !== 'active') {
+                continue;
+            }
+            foreach ($this->companies[$link['tenant_host'] . '#' . $link['legacy_user_id']] ?? [] as $company) {
+                $base = ['tenant_host' => $link['tenant_host'], 'legacy_user_id' => $link['legacy_user_id'], 'person_id' => $link['people_id'],
+                    'company_people_id' => $company['people_id'], 'role' => $company['role'],
+                    'domain' => null, 'domain_type' => null, 'app_type' => null, 'api_domain' => null, 'company_name' => null];
+                $matched = false;
+                foreach ($this->domains as $d) {
+                    if ($d['tenant_host'] === $link['tenant_host'] && $d['people_id'] === $company['people_id']) {
+                        $rows[] = array_merge($base, array_intersect_key($d, array_flip(['domain', 'domain_type', 'app_type', 'api_domain', 'company_name'])));
+                        $matched = true;
+                    }
+                }
+                if (!$matched) {
+                    $rows[] = $base;
+                }
+            }
+        }
+
+        return $rows;
+    }
+
+    public function findDomain(string $domain): ?array
+    {
+        return $this->domains[strtolower(trim($domain))] ?? null;
+    }
+
+    public function replaceDomains(string $tenantHost, array $domains): void
+    {
+        $this->domains = array_filter($this->domains, static fn (array $d): bool => $d['tenant_host'] !== $tenantHost);
+        foreach ($domains as $d) {
+            $this->domains[$d['domain']] = $d + ['tenant_host' => $tenantHost];
+        }
+    }
+
+    public function hit(string $bucket, int $windowSeconds): int
+    {
+        return $this->hits[$bucket] = ($this->hits[$bucket] ?? 0) + 1;
+    }
+
+    public function purgeRateLimits(int $olderThanSeconds): void {}
+
     public function audit(string $actor, string $action, ?string $identityId, ?string $tenantHost, array $detail = []): void {}
 }

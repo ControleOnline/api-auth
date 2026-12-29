@@ -19,7 +19,7 @@ final class CentralToken
         }
     }
 
-    public function issue(string $identityId, string $tenantHost, string $role, ?int $legacyUserId = null, ?int $now = null, ?int $peopleId = null, bool $companyAccess = false): string
+    public function issue(string $identityId, string $tenantHost, string $role, ?int $legacyUserId = null, ?int $now = null, ?int $peopleId = null, bool $companyAccess = false, ?int $companyId = null): string
     {
         $now ??= time();
         $claims = [
@@ -38,6 +38,9 @@ final class CentralToken
             $claims['people'] = $peopleId; // the natural person of the user in that tenant
         }
         $claims['company_access'] = $companyAccess; // false: logs in to the tenant, reaches no company
+        if ($companyId !== null) {
+            $claims['company'] = $companyId; // currentCompany chosen through /sso/switch (validated against the links)
+        }
         $head = self::b64(json_encode(['alg' => 'HS256', 'typ' => 'JWT'], JSON_THROW_ON_ERROR));
         $body = self::b64(json_encode($claims, JSON_THROW_ON_ERROR));
 
@@ -49,6 +52,22 @@ final class CentralToken
      * @throws \DomainException on bad signature, expiry, issuer or tenant mismatch (fail-closed)
      */
     public function verify(string $token, string $expectedTenantHost, ?int $now = null): array
+    {
+        $claims = $this->verifyAnyTenant($token, $now);
+        if (($claims['tenant'] ?? '') !== strtolower($expectedTenantHost)) {
+            throw new \DomainException('token is not valid for this tenant');
+        }
+
+        return $claims;
+    }
+
+    /**
+     * Signature + issuer + expiry, for ANY tenant. Only auth.controleonline.com itself uses this (listing the
+     * companies of every tenant and switching tenant); tenant APIs must use verify() with their own host.
+     * @return array<string,mixed> claims
+     * @throws \DomainException
+     */
+    public function verifyAnyTenant(string $token, ?int $now = null): array
     {
         $parts = explode('.', $token);
         if (count($parts) !== 3) {
@@ -70,8 +89,8 @@ final class CentralToken
         if (($claims['exp'] ?? 0) <= ($now ?? time())) {
             throw new \DomainException('token expired');
         }
-        if (($claims['tenant'] ?? '') !== strtolower($expectedTenantHost)) {
-            throw new \DomainException('token is not valid for this tenant');
+        if (!is_string($claims['sub'] ?? null) || $claims['sub'] === '' || !is_string($claims['tenant'] ?? null)) {
+            throw new \DomainException('missing subject');
         }
 
         return $claims;

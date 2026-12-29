@@ -6,6 +6,8 @@ namespace App\Sso;
 class SsoService
 {
     private const TICKET_TENANT = '_select';
+    /** Address that never exists: keeps the Supabase round trip when the identity is unknown (same timing). */
+    private const TIMING_DECOY = 'decoy@usuarios.controleonline.com';
 
     public function __construct(
         private SsoRepository $repository,
@@ -27,17 +29,16 @@ class SsoService
         if ($key === null) {
             // A legacy login that is not an e-mail (its identity holds a technical e-mail) resolves only inside a tenant.
             $identity = $tenantHost ? $this->repository->findIdentityByLegacyLogin($tenantHost, trim($loginKey)) : null;
-            if ($identity === null || $identity['email'] === null) {
-                return ['status' => 'denied'];
-            }
-            $key = ['type' => 'email', 'value' => strtolower((string) $identity['email'])];
+            $key = ['type' => 'email', 'value' => $identity['email'] ?? null ? strtolower((string) $identity['email']) : self::TIMING_DECOY];
         } else {
             $identity = $this->repository->findIdentity($key['type'], $key['value']);
         }
-        if ($identity === null || $identity['status'] !== 'active') {
-            return ['status' => 'denied']; // same answer as wrong password: no account enumeration
-        }
+        // The password is checked even when the identity is unknown or disabled, so the response time does not
+        // tell whether an account exists (Security, api-auth#5). The answer is the same as a wrong password.
         $authId = $this->passwords->verify($key['type'], $key['value'], $password);
+        if ($identity === null || $identity['status'] !== 'active' || $identity['email'] === null) {
+            return ['status' => 'denied'];
+        }
         if ($authId === null || ($identity['auth_user_id'] !== null && $identity['auth_user_id'] !== $authId)) {
             return ['status' => 'denied'];
         }
@@ -73,7 +74,7 @@ class SsoService
         return $this->issue($identityId, $selection['selected'], $selection['tenants']);
     }
 
-    private function issue(string $identityId, string $tenantHost, array $tenants): array
+    private function issue(string $identityId, string $tenantHost, array $tenants, ?array $company = null): array
     {
         $role = OperableRole::PLAIN_USER;
         $companyAccess = false;
@@ -96,12 +97,113 @@ class SsoService
             }
         }
 
+        if ($company !== null) {
+            // currentCompany switch: the token carries the user/person/role of the link that reaches that company
+            $role = $company['role'];
+            $legacy = $company['uid'] !== null ? ['id' => $company['uid'], 'role' => $role] : $legacy;
+            $people = $company['people'] ?? $people;
+            $companyAccess = true;
+        }
+
         return [
             'status' => 'ok',
             'tenant' => $tenantHost,
             'tenants' => $tenants,
-            'token' => $this->tokens->issue($identityId, $tenantHost, $role, $legacy['id'] ?? null, null, $people, $companyAccess),
+            'token' => $this->tokens->issue($identityId, $tenantHost, $role, $legacy['id'] ?? null, null, $people, $companyAccess, $company['company_id'] ?? null),
         ];
+    }
+
+    /**
+     * Companies of the person in EVERY tenant + the main company of the accessed domain (api-auth#5 homologation).
+     * `main` comes only from the people_domain projection of `$accessedDomain` (branding/theme/config): it is
+     * public resolution, gives no access and never changes with the selected company.
+     * @return array{status:string,current?:array,main?:?array,companies?:list<array>}
+     */
+    public function companies(string $bearer, ?string $accessedDomain = null): array
+    {
+        $identityId = $this->identityFromToken($bearer, $claims);
+        if ($identityId === null) {
+            return ['status' => 'denied'];
+        }
+        $main = $accessedDomain !== null && DomainProjection::host($accessedDomain) !== null ? $this->repository->findDomain($accessedDomain) : null;
+
+        return [
+            'status' => 'ok',
+            'current' => ['tenant' => $claims['tenant'], 'company' => isset($claims['company']) ? (int) $claims['company'] : null],
+            'main' => $main === null ? null : [
+                'domain' => $main['domain'],
+                'tenant' => $main['tenant_host'],
+                'company_id' => $main['people_id'],
+                'name' => $main['company_name'],
+                'domain_type' => $main['domain_type'],
+                'app_type' => $main['app_type'],
+                'api_domain' => $main['api_domain'],
+                'theme' => $main['theme'],
+            ],
+            'companies' => CompanyDirectory::group($this->repository->companiesFor($identityId)),
+        ];
+    }
+
+    /**
+     * Switches currentCompany, possibly to ANOTHER tenant: the company must be in the live list of the person
+     * (active tenant link + active operable company link), otherwise denied. Returns a token of the company's
+     * tenant plus its domains/API, so the front changes tenant, token and API together, not only a local id.
+     * Also the way to validate a persisted `session.mycompany`: a stale or foreign id is denied.
+     * @return array{status:string,token?:string,tenant?:string,company?:array}
+     */
+    public function switchCompany(string $bearer, string $tenantHost, int $companyId): array
+    {
+        $identityId = $this->identityFromToken($bearer, $claims);
+        if ($identityId === null || $companyId <= 0) {
+            return ['status' => 'denied'];
+        }
+        $company = CompanyDirectory::find(CompanyDirectory::group($this->repository->companiesFor($identityId)), $tenantHost, $companyId);
+        if ($company === null) {
+            return ['status' => 'denied'];
+        }
+        $selection = TenantSelection::resolve($this->repository->links($identityId), $company['tenant']);
+        if ($selection['mode'] !== TenantSelection::DIRECT) {
+            return ['status' => 'denied'];
+        }
+        $this->repository->audit('sso:switch', 'company.switch', $identityId, $company['tenant'], ['company' => $companyId, 'from' => $claims['tenant']]);
+        $issued = $this->issue($identityId, $company['tenant'], $selection['tenants'], $company);
+        unset($issued['tenants']);
+        $issued['company'] = $company;
+
+        return $issued;
+    }
+
+    /**
+     * Control plane (Multitenancy) pushes the people_domain of one tenant; Auth only stores the copy.
+     * @return array{status:string,domains?:int}
+     */
+    public function syncDomains(array $in): array
+    {
+        $host = DomainProjection::host($in['tenant_host'] ?? null);
+        $domains = DomainProjection::normalize($in['domains'] ?? null);
+        if ($host === null || $domains === null) {
+            return ['status' => 'invalid'];
+        }
+        $this->repository->replaceDomains($host, $domains);
+        $this->repository->audit('sso:domains', 'domains.sync', null, $host, ['domains' => count($domains)]);
+
+        return ['status' => 'ok', 'domains' => count($domains)];
+    }
+
+    /** Central identity of a valid session token whose identity is still active; null = denied. */
+    private function identityFromToken(string $bearer, ?array &$claims = null): ?string
+    {
+        try {
+            $claims = $this->tokens->verifyAnyTenant($bearer);
+        } catch (\DomainException) {
+            return null;
+        }
+        if ($claims['tenant'] === self::TICKET_TENANT) {
+            return null;
+        }
+        $identity = $this->repository->findIdentityById((string) $claims['sub']);
+
+        return $identity !== null && $identity['status'] === 'active' ? $identity['id'] : null;
     }
 
     /**
@@ -127,9 +229,17 @@ class SsoService
         if ($host === '' || $legacyUserId <= 0 || ($login === '' && empty($in['email']))) {
             return ['status' => 'invalid'];
         }
+        $companies = array_key_exists('companies', $in) ? self::operableCompanies($in['companies']) : null;
         $existing = $this->repository->findLinkByLegacyUser($host, $legacyUserId);
         if ($existing !== null) {
-            return ['status' => 'exists', 'identity_id' => $existing['identity_id']]; // idempotent
+            $result = ['status' => 'exists', 'identity_id' => $existing['identity_id']]; // idempotent
+            if ($companies !== null) {
+                // the tenant re-reports the companies of its user when people links change
+                $this->repository->replaceCompanyLinks($host, $legacyUserId, $companies);
+                $result['companies'] = count($companies);
+            }
+
+            return $result;
         }
         // The tenant id already stored for this host wins over the body, so a tenant cannot forge another
         // tenant's technical e-mail (`<login>.<tenantId>@...`) by sending its tenant_id.
@@ -170,15 +280,42 @@ class SsoService
             OperableRole::pick($roles),
             $linkStatus
         );
+        if ($companies !== null) {
+            $this->repository->replaceCompanyLinks($host, $legacyUserId, $companies);
+        }
         $this->repository->audit('sso:register', $created ? 'identity.create' : 'identity.link', $identityId, $host, ['legacy_user_id' => $legacyUserId, 'technical_email' => $technical, 'link_status' => $linkStatus]);
 
-        return [
+        $result = [
             'status' => $created ? 'created' : 'linked',
             'identity_id' => $identityId,
             'technical_email' => $technical,
             'link_status' => $linkStatus,
             'invited' => $created && !$technical,
         ];
+        if ($companies !== null) {
+            $result['companies'] = count($companies);
+        }
+
+        return $result;
+    }
+
+    /**
+     * `companies: [{people_id, role}]` reported by the tenant. Only operable roles become a company link:
+     * a customer/provider of the commercial chain is never an operable company (api-auth#5).
+     * @return list<array{people_id:int,role:string}>
+     */
+    private static function operableCompanies(mixed $companies): array
+    {
+        $out = [];
+        foreach (is_array($companies) ? $companies : [] as $company) {
+            $id = is_array($company) ? filter_var($company['people_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false;
+            $role = is_array($company) ? strtolower(trim((string) ($company['role'] ?? ''))) : '';
+            if ($id !== false && OperableRole::isOperable($role) && !isset($out[$id])) {
+                $out[$id] = ['people_id' => $id, 'role' => $role];
+            }
+        }
+
+        return array_values($out);
     }
 
     private function linkedToHost(string $identityId, string $host): bool

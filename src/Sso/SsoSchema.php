@@ -83,6 +83,38 @@ SQL;
         'CREATE INDEX IF NOT EXISTS sso_tenant_link_host_idx ON sso_tenant_link (tenant_host)',
         'CREATE INDEX IF NOT EXISTS sso_tenant_link_legacy_idx ON sso_tenant_link (tenant_host, legacy_user_id)',
         'CREATE UNIQUE INDEX IF NOT EXISTS sso_tenant_link_default_uq ON sso_tenant_link (identity_id) WHERE is_default',
+        // Access of a tenant user (natural person) to an OPERABLE company (legal person) of that tenant.
+        // Only operable roles are stored: a customer/provider of the commercial chain never becomes a company here.
+        'CREATE TABLE IF NOT EXISTS sso_company_link (
+            id bigserial PRIMARY KEY,
+            tenant_link_id bigint NOT NULL REFERENCES sso_tenant_link(id) ON DELETE CASCADE,
+            company_people_id integer NOT NULL,
+            role text NOT NULL,
+            status text NOT NULL DEFAULT \'active\' CHECK (status IN (\'active\',\'revoked\')),
+            created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            UNIQUE (tenant_link_id, company_people_id)
+        )',
+        // READ-ONLY projection of Multitenancy `people_domain` (Luiz 28/12: the control plane is the source of
+        // truth; Auth only reads). Written exclusively by POST /sso/domains with the control-plane key.
+        'CREATE TABLE IF NOT EXISTS sso_people_domain (
+            domain text PRIMARY KEY CHECK (domain = lower(domain)),
+            tenant_host text NOT NULL,
+            people_id integer NOT NULL,
+            company_name text NULL,
+            domain_type text NOT NULL,
+            app_type text NULL,
+            api_domain text NULL,
+            theme jsonb NULL,
+            synced_at timestamptz NOT NULL DEFAULT now()
+        )',
+        'CREATE INDEX IF NOT EXISTS sso_people_domain_company_idx ON sso_people_domain (tenant_host, people_id)',
+        // Fixed-window counters of the login/select rate limit (Security, api-auth#5).
+        'CREATE TABLE IF NOT EXISTS sso_rate_limit (
+            bucket text PRIMARY KEY,
+            window_start timestamptz NOT NULL DEFAULT now(),
+            hits integer NOT NULL DEFAULT 0
+        )',
         'CREATE TABLE IF NOT EXISTS sso_audit (
             id bigserial PRIMARY KEY,
             at timestamptz NOT NULL DEFAULT now(),
