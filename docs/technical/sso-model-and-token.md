@@ -75,4 +75,5 @@ Isso fecha o sequestro entre tenants apontado pela Security: um tenant não esco
 
 ## Rate limit e tempo de resposta (Security)
 - `/sso/login`: no máximo 30 tentativas por IP e 10 por login a cada 5 min; `/sso/select` e `/sso/switch`: 30 por IP. Acima disso, `429 {status: denied, reason: rate_limited}` com `Retry-After: 300`. Contagem no Postgres (`sso_rate_limit`), valendo entre workers PHP.
+- O IP vem de `Request::getClientIp()`. Se houver proxy/CDN na frente (ex.: Cloudflare), `TRUSTED_PROXIES` no `.env.local` precisa incluir as faixas dele; senão todos os usuários atrás do mesmo proxy dividem o limite por IP (DevOps confere no deploy).
 - O login sempre confere a senha no Supabase, mesmo quando a identidade não existe ou está desativada (endereço isca), então o tempo de resposta não revela se a conta existe.
