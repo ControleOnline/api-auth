@@ -8,6 +8,7 @@ use App\Sso\SsoRepository;
 final class InMemorySsoRepository extends SsoRepository
 {
     use InMemoryIdentityEmails;
+    use InMemoryTenantLinkSync;
 
     private array $identities = [];
     private array $links = [];
@@ -41,7 +42,7 @@ final class InMemorySsoRepository extends SsoRepository
 
     public function upsertLink(string $identityId, string $tenantHost, ?string $tenantId, int $legacyUserId, ?int $peopleId, ?string $legacyLogin, string $role, string $status = 'active', ?string $batch = null): bool
     {
-        $this->links[] = ['identity_id' => $identityId, 'tenant_host' => $tenantHost, 'legacy_user_id' => $legacyUserId, 'people_id' => $peopleId, 'role' => $role, 'status' => $status, 'is_default' => false];
+        $this->links[] = ['identity_id' => $identityId, 'tenant_host' => $tenantHost, 'legacy_user_id' => $legacyUserId, 'people_id' => $peopleId, 'legacy_login' => $legacyLogin, 'role' => $role, 'status' => $status, 'is_default' => false];
 
         return true;
     }
@@ -139,5 +140,8 @@ final class InMemorySsoRepository extends SsoRepository
 
     public function purgeRateLimits(int $olderThanSeconds): void {}
 
-    public function audit(string $actor, string $action, ?string $identityId, ?string $tenantHost, array $detail = []): void {}
+    public function audit(string $actor, string $action, ?string $identityId, ?string $tenantHost, array $detail = []): void
+    {
+        $this->audits[] = ['actor' => $actor, 'action' => $action, 'identity_id' => $identityId, 'tenant_host' => $tenantHost, 'detail' => $detail];
+    }
 }

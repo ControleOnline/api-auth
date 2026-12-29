@@ -124,6 +124,9 @@ SQL;
             UNIQUE (identity_id, tenant_host, legacy_user_id)
         )',
         'CREATE INDEX IF NOT EXISTS sso_tenant_link_host_idx ON sso_tenant_link (tenant_host)',
+        // Status the link had before a revoke (api-community#1064): reactivating restores it, so a `review`
+        // link never becomes `active` by a revoke + reactivate round trip. Null = unknown, restored as `review`.
+        'ALTER TABLE sso_tenant_link ADD COLUMN IF NOT EXISTS revoked_from text NULL CHECK (revoked_from IN (\'active\',\'review\'))',
         'CREATE INDEX IF NOT EXISTS sso_tenant_link_legacy_idx ON sso_tenant_link (tenant_host, legacy_user_id)',
         'CREATE UNIQUE INDEX IF NOT EXISTS sso_tenant_link_default_uq ON sso_tenant_link (identity_id) WHERE is_default',
         // Access of a tenant user (natural person) to an OPERABLE company (legal person) of that tenant.

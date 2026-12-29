@@ -28,11 +28,13 @@ final class RouteSurfaceTest extends KernelTestCase
         ['path' => '/sso/login', 'methods' => ['POST']],
         ['path' => '/sso/merges', 'methods' => ['GET']],
         ['path' => '/sso/merges/decide', 'methods' => ['POST']],
+        ['path' => '/sso/reconcile', 'methods' => ['POST']],
         ['path' => '/sso/recover', 'methods' => ['POST']],
         ['path' => '/sso/recover/confirm', 'methods' => ['POST']],
         ['path' => '/sso/register', 'methods' => ['POST']],
         ['path' => '/sso/select', 'methods' => ['POST']],
         ['path' => '/sso/switch', 'methods' => ['POST']],
+        ['path' => '/sso/sync', 'methods' => ['POST']],
     ];
 
     protected static function getKernelClass(): string

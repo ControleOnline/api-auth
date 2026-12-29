@@ -217,7 +217,7 @@ class SsoService
         if ($host === '' || $legacyUserId <= 0 || ($login === '' && empty($in['email']))) {
             return ['status' => 'invalid'];
         }
-        $companies = array_key_exists('companies', $in) ? self::operableCompanies($in['companies']) : null;
+        $companies = array_key_exists('companies', $in) ? OperableRole::companies($in['companies']) : null;
         $existing = $this->repository->findLinkByLegacyUser($host, $legacyUserId);
         if ($existing !== null) {
             $result = ['status' => 'exists', 'identity_id' => $existing['identity_id']]; // idempotent
@@ -287,24 +287,6 @@ class SsoService
         return $result;
     }
 
-    /**
-     * `companies: [{people_id, role}]` reported by the tenant. Only operable roles become a company link:
-     * a customer/provider of the commercial chain is never an operable company (api-auth#5).
-     * @return list<array{people_id:int,role:string}>
-     */
-    private static function operableCompanies(mixed $companies): array
-    {
-        $out = [];
-        foreach (is_array($companies) ? $companies : [] as $company) {
-            $id = is_array($company) ? filter_var($company['people_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false;
-            $role = is_array($company) ? strtolower(trim((string) ($company['role'] ?? ''))) : '';
-            if ($id !== false && OperableRole::isOperable($role) && !isset($out[$id])) {
-                $out[$id] = ['people_id' => $id, 'role' => $role];
-            }
-        }
-
-        return array_values($out);
-    }
 
     private function linkedToHost(string $identityId, string $host): bool
     {

@@ -6,3 +6,7 @@ sso_controllers:
 sso_identity_controllers:
     resource: ../../src/Sso/SsoIdentityController.php
     type: attribute
+# Tenant <-> central sync: /sso/sync, /sso/reconcile (api-community#1064, SSO 4/5)
+sso_tenant_sync_controllers:
+    resource: ../../src/Sso/SsoTenantSyncController.php
+    type: attribute
