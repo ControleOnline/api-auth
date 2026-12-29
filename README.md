@@ -16,7 +16,7 @@ O api-auth só tem o que o login único precisa. Não instala API Platform, ORM,
 | GET, HEAD | `/health` | healthcheck (`controleonline/healthcheck-sdk`) |
 | POST | `/sso/login` | login central (e-mail + senha no Supabase Auth) |
 | POST | `/sso/select` | escolha do tenant quando há vários vínculos |
-| POST | `/sso/register` | cadastro servidor a servidor (`SSO_SERVICE_KEY`) |
+| POST | `/sso/register` | cadastro servidor a servidor (uma chave por tenant em `SSO_SERVICE_KEYS`) |
 
 Qualquer outra rota responde 404. O teste `tests/RouteSurfaceTest.php` quebra o build se aparecer rota nova fora dessa lista. Modelo e contrato do token: [docs/technical/sso-model-and-token.md](docs/technical/sso-model-and-token.md).
 

@@ -1,14 +1,8 @@
-<IfModule mod_rewrite.c>
-    RewriteEngine On
-    RewriteCond %{HTTP:Upgrade} =websocket [NC]
-    RewriteCond %{HTTP:Connection} =Upgrade [NC]
-    RewriteRule ^(.*)$ ws://localhost:8080/$1 [P,L,QSA]
-</IfModule>
-
+# api-auth#5: only the central login answers here. No WebSocket/proxy rule (the api-community proxy to
+# ws://localhost:8080 was removed after the Security review); tests/HtaccessSurfaceTest.php keeps it out.
 <IfModule mod_rewrite.c>
     RewriteEngine On
     RewriteCond %{HTTPS} off
-    RewriteCond %{HTTP:Upgrade} !=websocket [NC]
     RewriteRule .* https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 
     RewriteRule ^/ - [L]
@@ -22,10 +16,5 @@
 </IfModule>
 
 <IfModule mod_headers.c>
-    # Aplicar Content-Security-Policy exatamente como solicitado, apenas para não-WebSocket
-    Header always set Content-Security-Policy: upgrade-insecure-requests env=!WEBSOCKET
-    SetEnvIf Upgrade websocket WEBSOCKET
+    Header always set Content-Security-Policy: upgrade-insecure-requests
 </IfModule>
-
-AddType text/javascript .js
-AddType text/javascript .mjs

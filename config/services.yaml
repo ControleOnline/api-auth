@@ -45,4 +45,4 @@ services:
     App\Sso\SsoController:
         tags: ["controller.service_arguments"]
         arguments:
-            $serviceKey: '%env(SSO_SERVICE_KEY)%'
+            $serviceKeys: '%env(SSO_SERVICE_KEYS)%'
