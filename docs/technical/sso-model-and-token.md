@@ -81,11 +81,11 @@ Todas com `Authorization: Bearer <token central>` e rate limit por IP e por e-ma
 - Refresh/logout central, tela de vínculos e tenant padrão.
 - Promover um vínculo `review` para `active` (prova de posse do e-mail pelo usuário do tenant ou decisão humana).
 - `CORS_ALLOW_ORIGIN` restrito aos apps (recomendação de Security): é configuração do servidor (DevOps); o padrão do `.env` ainda é `*`.
-- O lado do Multitenancy que envia a projeção para `POST /sso/domains` e o lado do tenant que manda `companies` no `/sso/register` (SSO 2/5 e 4/5).
+- O lado do Multitenancy que envia a projeção para `POST /sso/domains` (SSO 2/5). O lado do tenant (`/sso/register`, `/sso/sync`, `/sso/reconcile`) é da api-community#1064 (SSO 4/5).
 - Mover a hospedagem para o plano compartilhado da Locaweb, fora do VPS vps66769 (complemento do Luiz em api-auth#5): depende de DevOps/humano (painel Locaweb).
 
 ## Superfície do serviço
-O fork é enxuto: só `GET /` (lista de rotas), `GET|HEAD /health`, `GET /sso/{companies,emails,merges}`, `POST /sso/{login,select,switch,register,domains,emails,recover}`, `POST /sso/emails/{confirm,primary,remove}`, `POST /sso/recover/confirm` e `POST /sso/merges/decide`. Sem API Platform, ORM nem módulos de negócio; `tests/RouteSurfaceTest.php` trava essa lista. O `public/.htaccess` não tem proxy nem WebSocket (o proxy herdado para `ws://localhost:8080` saiu); `tests/HtaccessSurfaceTest.php` trava isso, porque o Apache age antes do Symfony.
+O fork é enxuto: só `GET /` (lista de rotas), `GET|HEAD /health`, `GET /sso/{companies,emails,merges}`, `POST /sso/{login,select,switch,register,sync,reconcile,domains,emails,recover}`, `POST /sso/emails/{confirm,primary,remove}`, `POST /sso/recover/confirm` e `POST /sso/merges/decide`. Sem API Platform, ORM nem módulos de negócio; `tests/RouteSurfaceTest.php` trava essa lista. O `public/.htaccess` não tem proxy nem WebSocket (o proxy herdado para `ws://localhost:8080` saiu); `tests/HtaccessSurfaceTest.php` trava isso, porque o Apache age antes do Symfony.
 
 ## Cadastro (servidor a servidor): `POST /sso/register`
 `Authorization: Bearer <chave do tenant>`. **Uma chave por tenant**: `SSO_SERVICE_KEYS` é um JSON `{"<tenant_host>": "<chave>"}` (cada chave ≥ 32 bytes). Chave desconhecida = `401`; chave usada com outro `tenant_host` no corpo = `403`. Sem chaves configuradas = sempre 401. A antiga `SSO_SERVICE_KEY` única não é mais lida.
@@ -99,6 +99,23 @@ Corpo: `{tenant_host, tenant_id?, login, email?, legacy_user_id, people_id, role
 | Identidade já existe | só vincula, nunca duplica | `review`, exceto e-mail técnico já vinculado ativo **ao mesmo tenant** |
 
 Isso fecha o sequestro entre tenants apontado pela Security: um tenant não escolhe a senha de uma identidade central nem junta um usuário seu à identidade de outra pessoa. Idempotente por (tenant, usuário legado). Resposta: `{status: created|linked|exists, identity_id, technical_email, link_status, invited}`.
+
+## Sincronização tenant ↔ central (api-community#1064, SSO 4/5)
+Servidor a servidor, com a **mesma chave do tenant** do `/sso/register` (`SSO_SERVICE_KEYS`): chave desconhecida = `401`, chave de outro `tenant_host` = `403`, erro interno = `502` sem detalhe.
+
+`POST /sso/sync` `{tenant_host, legacy_user_id, status?: active|revoked, people_id?, roles?, companies?, actor?}`: o tenant avisa que um usuário mudou.
+- `revoked` corta o acesso ao tenant e mantém a identidade. O status anterior fica em `sso_tenant_link.revoked_from`.
+- `active` reativa e **restaura o status que o vínculo tinha** antes do corte: `active` volta `active`, `review` continua `review`, e um vínculo cortado sem essa memória volta como `review` (fail-closed). Revogar e reativar nunca promove um vínculo.
+- `people_id`/`roles`/`companies` atualizam a pessoa, o papel e as empresas operáveis (cliente/fornecedor nunca vira empresa).
+- Idempotente: repetir a mesma chamada não muda nada (`changed: 0`). Usuário sem vínculo = `404 {status: not_found}`; o tenant registra com `/sso/register`.
+- Auditoria `link.sync` / `link.revoke` com o ator `tenant:<host>:<actor>` (o host vem da chave, então um tenant não se passa por outro).
+
+`POST /sso/reconcile` `{tenant_host, users: [{legacy_user_id, login?, email?, people_id?, active?}], actor?}` (até 20.000 usuários; uma linha inválida recusa a lista inteira, porque uma lista parcial geraria órfãos falsos). A resposta traz **só ids de usuário legado**, nunca e-mail da identidade:
+- `divergences` (o tenant corrige sozinho): `missing` (usuário sem vínculo: legado criado direto no tenant → registrar), `orphan` (vínculo aberto de usuário apagado no tenant → revogar), `status_mismatch` (`expected: active|revoked`), `people_mismatch`.
+- `pending_review` (precisa de pessoa): `review` (vínculo em revisão), `email_mismatch` (o e-mail mudou no tenant; o tenant não troca e-mail central sem prova de posse: a pessoa adiciona o novo em `POST /sso/emails`), `identity_disabled`.
+- Auditoria `tenant.reconcile` com as contagens. Depois de corrigir, rodar de novo deve dar `divergences: 0`.
+
+Nome: o modelo central não guarda nome da pessoa; o nome continua no tenant.
 
 ## Projeção `people_domain`: `POST /sso/domains`
 `Authorization: Bearer <SSO_CONTROL_PLANE_KEY>` (só o control plane do Multitenancy; sem chave configurada = sempre 401). Corpo: `{tenant_host, domains: [{domain, people_id, domain_type, app_type?, api_domain?, company_name?, theme?}]}` (máx. 500). A lista **substitui** a projeção daquele tenant; uma linha inválida recusa tudo (`422`), para a projeção nunca ficar pela metade. Domínio que o control plane moveu de tenant é movido aqui também (a unicidade global é garantida lá).
