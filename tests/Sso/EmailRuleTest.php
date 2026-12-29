@@ -59,7 +59,12 @@ final class EmailRuleTest extends TestCase
         self::assertStringContainsString('email text NOT NULL', $sql);
         self::assertStringContainsString('CHECK (sso_email_is_valid(email))', $sql);
         self::assertStringContainsString('BEFORE INSERT OR UPDATE OF email ON sso_identity', $sql);
-        self::assertStringContainsString('CREATE UNIQUE INDEX IF NOT EXISTS sso_identity_email_uq ON sso_identity (lower(email))', $sql);
+        // Uniqueness moved to sso_identity_email (N e-mails per person): one address never reaches two people.
+        self::assertStringContainsString('CREATE UNIQUE INDEX IF NOT EXISTS sso_identity_email_global_uq ON sso_identity_email (lower(email))', $sql);
+        self::assertStringContainsString('CHECK (sso_email_is_valid(email))', SsoSchema::SQL[array_search(true, array_map(
+            static fn (string $q): bool => str_starts_with($q, 'CREATE TABLE IF NOT EXISTS sso_identity_email ('),
+            SsoSchema::SQL,
+        ), true)]);
         self::assertStringContainsString('BEFORE INSERT OR UPDATE OF email ON auth.users', implode("\n", SsoSchema::AUTH_TRIGGER_SQL));
         self::assertStringNotContainsString('auth.users', $sql, 'the auth.users trigger is opt-in (--with-auth-trigger)');
     }
