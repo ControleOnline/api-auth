@@ -4,7 +4,8 @@ namespace App\Sso;
 
 /**
  * Postgres (Supabase) schema of the central model. Idempotent; run by `sso:schema:install`.
- * The e-mail rule is enforced by the DATABASE (function + CHECK + BEFORE INSERT/UPDATE trigger + UNIQUE lower(email)),
+ * The e-mail rule is enforced by the DATABASE (function + CHECK + BEFORE INSERT/UPDATE trigger + UNIQUE lower(email)
+ * on sso_identity_email),
  * so no code path, script or manual insert can store a login that is not a valid e-mail.
  */
 final class SsoSchema
@@ -61,7 +62,49 @@ SQL;
         'DROP TRIGGER IF EXISTS sso_identity_email_guard ON sso_identity',
         'CREATE TRIGGER sso_identity_email_guard BEFORE INSERT OR UPDATE OF email ON sso_identity
             FOR EACH ROW EXECUTE FUNCTION sso_identity_email_guard()',
-        'CREATE UNIQUE INDEX IF NOT EXISTS sso_identity_email_uq ON sso_identity (lower(email))',
+        // Set when the identity was merged into another one (it stays disabled, its tokens stop working).
+        'ALTER TABLE sso_identity ADD COLUMN IF NOT EXISTS merged_into uuid NULL REFERENCES sso_identity(id)',
+        // N verified e-mails per natural person (Luiz 28/12, api-auth#5). Any verified row logs in to the SAME
+        // identity. The e-mail is GLOBALLY unique here, so one address never reaches two people.
+        // auth_user_id = the Supabase account that holds the password of THIS address (the primary one, or an
+        // account that came in by merge and keeps its own password); null = uses the identity's credential.
+        'CREATE TABLE IF NOT EXISTS sso_identity_email (
+            id bigserial PRIMARY KEY,
+            identity_id uuid NOT NULL REFERENCES sso_identity(id) ON DELETE CASCADE,
+            email text NOT NULL CHECK (sso_email_is_valid(email)),
+            auth_user_id uuid NULL UNIQUE,
+            is_primary boolean NOT NULL DEFAULT false,
+            verified_at timestamptz NULL,
+            source text NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now()
+        )',
+        'CREATE UNIQUE INDEX IF NOT EXISTS sso_identity_email_global_uq ON sso_identity_email (lower(email))',
+        'CREATE UNIQUE INDEX IF NOT EXISTS sso_identity_email_primary_uq ON sso_identity_email (identity_id) WHERE is_primary',
+        'CREATE INDEX IF NOT EXISTS sso_identity_email_identity_idx ON sso_identity_email (identity_id)',
+        // Backfill: the e-mail of every existing identity becomes its primary, verified row (idempotent).
+        'INSERT INTO sso_identity_email (identity_id, email, auth_user_id, is_primary, verified_at, source)
+            SELECT i.id, i.email, i.auth_user_id, true, i.created_at, \'identity\' FROM sso_identity i
+             WHERE i.merged_into IS NULL AND NOT EXISTS (SELECT 1 FROM sso_identity_email e WHERE e.identity_id = i.id)
+            ON CONFLICT DO NOTHING',
+        // Uniqueness now lives in sso_identity_email; sso_identity.email only mirrors the primary address.
+        'DROP INDEX IF EXISTS sso_identity_email_uq',
+        // Merge of two identities of the same person: a dispute (e-mail proven by one, owned by the other) or an
+        // ambiguous migration candidate waits here as `pending` until a human decides. Never merged blindly.
+        'CREATE TABLE IF NOT EXISTS sso_identity_merge (
+            id bigserial PRIMARY KEY,
+            target_identity_id uuid NOT NULL REFERENCES sso_identity(id),
+            source_identity_id uuid NOT NULL REFERENCES sso_identity(id),
+            email text NULL,
+            reason text NOT NULL,
+            status text NOT NULL DEFAULT \'pending\' CHECK (status IN (\'pending\',\'applied\',\'rejected\')),
+            evidence jsonb NULL,
+            decided_by text NULL,
+            decided_at timestamptz NULL,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            CHECK (target_identity_id <> source_identity_id)
+        )',
+        'CREATE UNIQUE INDEX IF NOT EXISTS sso_identity_merge_pending_uq ON sso_identity_merge
+            (least(target_identity_id, source_identity_id), greatest(target_identity_id, source_identity_id)) WHERE status = \'pending\'',
         // One row per (identity, tenant host, legacy user): the same e-mail may own several users of a tenant.
         // people_id = the NATURAL PERSON in that tenant (users are always natural persons; a company is optional).
         'CREATE TABLE IF NOT EXISTS sso_tenant_link (

@@ -7,17 +7,30 @@ use Doctrine\DBAL\Connection;
 /** Reads/writes the central model on the Supabase Postgres connection. */
 class SsoRepository
 {
+    use IdentityEmailStore;
+
     public function __construct(private Connection $connection) {}
 
-    /** @return array{id:string,auth_user_id:?string,email:?string,phone:?string,status:string}|null */
+    /**
+     * Identity of ANY verified e-mail of the person (api-auth#5: N e-mails, one ID). `credential_email` /
+     * `credential_auth_user_id` = the Supabase account that checks the password typed with THIS address:
+     * its own account when it has one (primary, or an account that came in by merge), else the identity's.
+     * @return array{id:string,auth_user_id:?string,email:?string,phone:?string,status:string,credential_email:?string,credential_auth_user_id:?string}|null
+     */
     public function findIdentity(string $type, string $value): ?array
     {
         if ($type !== 'email') {
             return null; // the login is always an e-mail
         }
         $row = $this->connection->fetchAssociative(
-            'SELECT id, auth_user_id, email, phone, status FROM sso_identity WHERE lower(email) = :v',
-            ['v' => $value]
+            'SELECT i.id, i.auth_user_id, i.email, i.phone, i.status,
+                    COALESCE(CASE WHEN e.auth_user_id IS NOT NULL THEN e.email END,
+                             (SELECT c.email FROM sso_identity_email c WHERE c.identity_id = i.id AND c.auth_user_id = i.auth_user_id LIMIT 1),
+                             i.email) AS credential_email,
+                    COALESCE(e.auth_user_id, i.auth_user_id) AS credential_auth_user_id
+               FROM sso_identity_email e JOIN sso_identity i ON i.id = e.identity_id
+              WHERE lower(e.email) = :v AND e.verified_at IS NOT NULL',
+            ['v' => strtolower(trim($value))]
         );
 
         return $row ?: null;
@@ -60,12 +73,21 @@ class SsoRepository
         return $v === false ? null : (string) $v;
     }
 
+    /** The address of a new identity is its primary, verified e-mail and holds its Supabase credential. */
     public function createIdentity(string $email, string $authUserId, bool $technical, ?string $batch = null): string
     {
-        return (string) $this->connection->fetchOne(
-            'INSERT INTO sso_identity (email, auth_user_id, technical_email, migration_batch) VALUES (:e, :a, :t, :b) RETURNING id',
-            ['e' => $email, 'a' => $authUserId, 't' => $technical ? 'true' : 'false', 'b' => $batch]
-        );
+        return (string) $this->connection->transactional(function () use ($email, $authUserId, $technical, $batch): string {
+            $id = (string) $this->connection->fetchOne(
+                'INSERT INTO sso_identity (email, auth_user_id, technical_email, migration_batch) VALUES (:e, :a, :t, :b) RETURNING id',
+                ['e' => $email, 'a' => $authUserId, 't' => $technical ? 'true' : 'false', 'b' => $batch]
+            );
+            $this->connection->executeStatement(
+                'INSERT INTO sso_identity_email (identity_id, email, auth_user_id, is_primary, verified_at, source) VALUES (:i, :e, :a, true, now(), :s)',
+                ['i' => $id, 'e' => $email, 'a' => $authUserId, 's' => $technical ? 'technical' : 'identity']
+            );
+
+            return $id;
+        });
     }
 
     /** Idempotent by (identity, tenant, legacy user). Returns true when a row was created. */

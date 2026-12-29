@@ -33,7 +33,7 @@ final class ServiceIndexController
             }
             $endpoints[] = ['path' => $route->getPath(), 'methods' => $route->getMethods() ?: ['ANY']];
         }
-        usort($endpoints, static fn (array $a, array $b): int => strcmp($a['path'], $b['path']));
+        usort($endpoints, static fn (array $a, array $b): int => [$a['path'], implode(',', $a['methods'])] <=> [$b['path'], implode(',', $b['methods'])]);
 
         return $endpoints;
     }

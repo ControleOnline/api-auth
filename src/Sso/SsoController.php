@@ -108,9 +108,7 @@ final class SsoController
     #[Route('/sso/domains', name: 'sso_domains', methods: ['POST'])]
     public function domains(Request $request): JsonResponse
     {
-        $given = $this->bearer($request);
-        $valid = strlen($this->controlPlaneKey) >= ServiceKeyRing::MIN_KEY_LENGTH && hash_equals($this->controlPlaneKey, $given);
-        if (!$valid) {
+        if (!ServiceKeyRing::matchesControlPlane($this->controlPlaneKey, $this->bearer($request))) {
             return new JsonResponse(['status' => 'denied'], 401);
         }
         try {
