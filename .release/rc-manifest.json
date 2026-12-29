@@ -1,24 +1,12 @@
 {
-  "version": "0.1.2",
-  "rc": 1,
-  "branch": "rc/0.1.2-rc.1",
-  "baseMaster": "4f53fc0c861fcfe97e256aee9b8241bcc54ee7de",
-  "baseTag": "v0.1.1",
-  "tasks": [
-    1064
-  ],
-  "taskRepository": "ControleOnline/api-community",
-  "coveredIssues": [
-    "ControleOnline/api-community#1064"
-  ],
+  "version": "0.1.0",
+  "rc": 2,
+  "branch": "rc/0.1.0-rc.2",
+  "supersedes": "rc/0.1.0-rc.1",
+  "baseMaster": "b234462426de9a8e7ac9fb38a5be8e2cfee27f5f",
+  "tasks": [55],
+  "taskRepository": "ControleOnline/api-platform-multi-tenancy",
   "frozen": true,
-  "repositories": {
-    "ControleOnline/api-auth": "d47ed540bd37ee888b5e51a7459a5f7031853f5c"
-  },
-  "composition": {
-    "task-1064": [
-      "a7517b0d3cb86c89638904c07ffa2b7f58ce0d35",
-      "d47ed540bd37ee888b5e51a7459a5f7031853f5c"
-    ]
-  }
+  "repositories": { "ControleOnline/api-auth": "62471264a9c31eb7b6bac4104740f2cd02273aca" },
+  "composition": { "task-55": ["eb133753cd85f81b38879ff10856ea2a70106bca", "3d4e20f5dbbd8e7dcea965d20080571fdfe4e0ac"] }
 }
