@@ -6,7 +6,7 @@ namespace App\Sso;
  * Central session token (HS256 JWT) issued by auth.controleonline.com after tenant selection.
  * Claims: iss, sub (central identity id), tenant (app host), role, uid (legacy users.id in that
  * tenant, optional), iat, exp, jti. APIs validate signature + exp + tenant == the request tenant.
- * Contract: docs/technical/sso-token-contract.md
+ * Contract: docs/technical/sso-model-and-token.md
  */
 final class CentralToken
 {

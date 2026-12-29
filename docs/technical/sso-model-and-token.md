@@ -3,11 +3,14 @@
 ## Modelo (Supabase Postgres, `sso:schema:install`)
 Regras do dono (28/12/2026):
 - **Todo usuário é uma pessoa física** (`people_id` = a pessoa no tenant). Empresa é opcional; não existe usuário pessoa jurídica.
-- **Todo login é e-mail**, único em `lower(email)`. Quem não tem e-mail recebe um **e-mail técnico** `<login>.<tenantId>@usuarios.controleonline.com` (domínio sem caixa de correio, só no auth; os bancos de origem não mudam).
+- **Uma pessoa, um ID, vários e-mails** (Luiz, 28/12 23:53): a identidade central tem N e-mails verificados em `sso_identity_email`; entrar com qualquer um deles leva ao mesmo ID, aos mesmos vínculos PF↔PJ e aos mesmos tenants (ver "E-mails da pessoa").
+- **Todo login é e-mail**, único em `lower(email)` (globalmente, em `sso_identity_email`). Quem não tem e-mail recebe um **e-mail técnico** `<login>.<tenantId>@usuarios.controleonline.com` (domínio sem caixa de correio, só no auth; os bancos de origem não mudam).
 - **E-mail único**: criar em outro tenant um usuário com e-mail que já existe **vincula** a identidade existente ao novo tenant e à pessoa dele; nunca cria outra. Como o tenant não provou a posse do e-mail, esse vínculo entra como `review` (ver Cadastro).
 
 Tabelas:
-- `sso_identity`: uma identidade por e-mail. `email text NOT NULL` + `technical_email`. `auth_user_id` liga ao `auth.users` (a senha fica lá).
+- `sso_identity`: uma identidade por pessoa. `email` espelha o e-mail **principal**; `technical_email`; `auth_user_id` liga ao `auth.users` (a senha fica lá); `merged_into` aponta para a identidade que a absorveu (a absorvida fica `disabled`).
+- `sso_identity_email`: os e-mails da pessoa: `email` (único global), `verified_at`, `is_primary` (um por identidade), `source` (`identity`/`technical`/`user`), `auth_user_id` (conta Supabase que guarda a senha **deste** e-mail; `null` = usa a credencial da identidade).
+- `sso_identity_merge`: pedidos de junção de duas identidades (`dispute`, `migration`, `migration_review`), `pending` → `applied`/`rejected`, com quem decidiu.
 - `sso_tenant_link`: identidade × tenant (`tenant_host`) × usuário legado (`legacy_user_id`), com `people_id`, `legacy_login` (só para e-mail técnico), `role`, `status` (`active`/`revoked`/`review`), `is_default`. Um e-mail pode ter vários vínculos no mesmo tenant.
 - `sso_company_link`: acesso do usuário do tenant (vínculo `sso_tenant_link`) a uma **empresa operável** (`company_people_id`, a PJ no tenant), com `role` e `status`. Só papel operável é gravado: cliente/fornecedor da cadeia comercial nunca vira empresa.
 - `sso_people_domain`: **projeção somente-leitura** do `people_domain` do Multitenancy (decisão do Luiz, 28/12): `domain` (único), `tenant_host`, `people_id` (PJ), `company_name`, `domain_type` (API/APP/ERP/SHOP/WEBSITE), `app_type`, `api_domain`, `theme`. A fonte da verdade é o control plane; o Auth só guarda a cópia, gravada por `POST /sso/domains`, e nunca edita domínio.
@@ -17,10 +20,10 @@ Tabelas:
 - `review`: vínculo que **nunca** é selecionado até revisão (fail-closed). Entra assim quando o mesmo login aponta para pessoas diferentes no mesmo tenant e quando um tenant registra um e-mail que **já tem** identidade central (posse do e-mail não provada).
 
 ### Validação de e-mail no banco
-`sso_email_is_valid(text)` (minúsculas, sem espaço, sem `..`, local ≤ 64, total ≤ 254, domínio com ponto) é usada por: CHECK `sso_identity_email_valid`, trigger `BEFORE INSERT OR UPDATE OF email` em `sso_identity` e `UNIQUE INDEX (lower(email))`. A mesma função pode guardar `auth.users` com `sso:schema:install --with-auth-trigger` (opt-in; produção só com backup). Caminho de volta: `sso:schema:install --drop-auth-trigger`. Teste: `tests/sql/`.
+`sso_email_is_valid(text)` (minúsculas, sem espaço, sem `..`, local ≤ 64, total ≤ 254, domínio com ponto) é usada por: CHECK `sso_identity_email_valid`, trigger `BEFORE INSERT OR UPDATE OF email` em `sso_identity`, CHECK de `sso_identity_email.email` e `UNIQUE INDEX (lower(email))` em `sso_identity_email`. A mesma função pode guardar `auth.users` com `sso:schema:install --with-auth-trigger` (opt-in; produção só com backup). Caminho de volta: `sso:schema:install --drop-auth-trigger`. Teste: `tests/sql/`.
 
 ## Fluxo
-1. `POST /sso/login` `{login, password, tenant?}`: `login` é o e-mail; um login antigo que não é e-mail só vale com `tenant` (resolve o e-mail técnico do vínculo). A senha é conferida no Supabase Auth.
+1. `POST /sso/login` `{login, password, tenant?}`: `login` é **qualquer e-mail verificado** da pessoa; um login antigo que não é e-mail só vale com `tenant` (resolve o e-mail técnico do vínculo). A senha é conferida no Supabase Auth.
    - 0 vínculos ativos: `401 {status: denied}` (fail-closed; mesma resposta de senha errada).
    - 1 vínculo: `200 {status: ok, tenant, tenants, token}`.
    - vários: `200 {status: choose, tenants, ticket}` (o ticket vale 5 min e **não** serve como token de API).
@@ -47,6 +50,33 @@ Uma API deve validar assinatura, `iss` e `exp`, e exigir `tenant == host da requ
 
 Segredos (`SSO_TOKEN_SECRET`, `SSO_TICKET_SECRET` com ≥ 32 bytes, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_KEY`, `SSO_SERVICE_KEYS`, `SSO_CONTROL_PLANE_KEY` com ≥ 32 bytes) ficam em `.env.local` no servidor (TeamPass), nunca no repositório.
 
+## E-mails da pessoa (N e-mails, um ID)
+Todas com `Authorization: Bearer <token central>` e rate limit por IP e por e-mail (429).
+- `GET /sso/emails`: `{status: ok, emails: [{email, is_primary, verified, has_credential, source}]}`.
+- `POST /sso/emails` `{email}`: o Supabase manda um código (OTP) para o e-mail. E-mail técnico é recusado (422).
+- `POST /sso/emails/confirm` `{email, code}`: o código prova a posse.
+  - E-mail livre: `added`.
+  - E-mail de **outra** pessoa: nada muda; abre disputa `{status: review, merge_request}`. Só junta depois da decisão humana.
+  - Código errado ou não enviado: `403 denied`.
+- `POST /sso/emails/primary` `{email, password}`: troca o principal; exige a senha atual (reautenticação). A senha não muda.
+- `POST /sso/emails/remove` `{email, password}`: remove um e-mail secundário; exige a senha. O principal e um e-mail que guarda senha própria (`has_credential`) não são removidos.
+
+**Senha por e-mail:** o login confere a senha na conta Supabase que guarda a credencial daquele e-mail: a própria (principal, ou conta que veio por junção) ou, para e-mail adicionado, a da identidade. Assim nenhuma junção quebra senha: cada conta absorvida continua entrando com a senha que já tinha.
+
+**Recuperação por qualquer e-mail verificado** (sem token):
+- `POST /sso/recover` `{email}`: manda o código; responde sempre `sent`, exista ou não a conta.
+- `POST /sso/recover/confirm` `{email, code, password}`: com o código certo, troca a senha da credencial daquele e-mail (mínimo 8 caracteres).
+
+**Decisão de junção** (só o control plane, `Authorization: Bearer <SSO_CONTROL_PLANE_KEY>`):
+- `GET /sso/merges?status=pending|applied|rejected`.
+- `POST /sso/merges/decide` `{id, decision: approve|reject, actor}`. `approve` junta a identidade de origem na de destino: e-mails (cada um com sua credencial) e vínculos de tenant/empresa passam para o destino; a origem fica `disabled` e seus tokens param de valer.
+
+**Migração de duplicados:** `bin/console sso:identities:merge-duplicates` (dry run) e `--apply`. Como o e-mail é único global, o sinal de duplicado é a pessoa do próprio tenant: identidades cujos vínculos **ativos** apontam para o mesmo `(tenant_host, people_id)`.
+- Grupo sem ambiguidade: junta no destino mais antigo com e-mail real.
+- Ambíguo (uma identidade aponta para duas pessoas no mesmo tenant, ou a pessoa só aparece por vínculo `review`): vira pedido `pending` para revisão humana, nunca junção automática.
+
+**Configuração Supabase (DevOps):** o template de e-mail de OTP/magic link precisa conter `{{ .Token }}`. Para um e-mail novo, o OTP cria no Supabase uma conta auxiliar sem senha; ela não entra no auth central (o login sempre passa pelas tabelas acima).
+
 ## Ainda fora desta entrega
 - Refresh/logout central, tela de vínculos e tenant padrão.
 - Promover um vínculo `review` para `active` (prova de posse do e-mail pelo usuário do tenant ou decisão humana).
@@ -55,7 +85,7 @@ Segredos (`SSO_TOKEN_SECRET`, `SSO_TICKET_SECRET` com ≥ 32 bytes, `SUPABASE_UR
 - Mover a hospedagem para o plano compartilhado da Locaweb, fora do VPS vps66769 (complemento do Luiz em api-auth#5): depende de DevOps/humano (painel Locaweb).
 
 ## Superfície do serviço
-O fork é enxuto: só `GET /` (lista de rotas), `GET|HEAD /health`, `GET /sso/companies` e `POST /sso/{login,select,switch,register,domains}`. Sem API Platform, ORM nem módulos de negócio; `tests/RouteSurfaceTest.php` trava essa lista. O `public/.htaccess` não tem proxy nem WebSocket (o proxy herdado para `ws://localhost:8080` saiu); `tests/HtaccessSurfaceTest.php` trava isso, porque o Apache age antes do Symfony.
+O fork é enxuto: só `GET /` (lista de rotas), `GET|HEAD /health`, `GET /sso/{companies,emails,merges}`, `POST /sso/{login,select,switch,register,domains,emails,recover}`, `POST /sso/emails/{confirm,primary,remove}`, `POST /sso/recover/confirm` e `POST /sso/merges/decide`. Sem API Platform, ORM nem módulos de negócio; `tests/RouteSurfaceTest.php` trava essa lista. O `public/.htaccess` não tem proxy nem WebSocket (o proxy herdado para `ws://localhost:8080` saiu); `tests/HtaccessSurfaceTest.php` trava isso, porque o Apache age antes do Symfony.
 
 ## Cadastro (servidor a servidor): `POST /sso/register`
 `Authorization: Bearer <chave do tenant>`. **Uma chave por tenant**: `SSO_SERVICE_KEYS` é um JSON `{"<tenant_host>": "<chave>"}` (cada chave ≥ 32 bytes). Chave desconhecida = `401`; chave usada com outro `tenant_host` no corpo = `403`. Sem chaves configuradas = sempre 401. A antiga `SSO_SERVICE_KEY` única não é mais lida.
