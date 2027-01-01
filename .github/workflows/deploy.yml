@@ -8,13 +8,19 @@
 #   host:    Locaweb VPS vps66769 (nginx + php8.5-fpm pool "auth", pdo_pgsql)
 #   access:  SSH is open only to the gateway ssh.controleonline.com, so the runner
 #            jumps through it (deploy-jump user), like the api-community production deploy
-#   user:    auth (key-only login), apps under /home/auth/apps/<env>
+#   user:    auth (key-only login), apps under /home/auth/apps/{staging,production};
+#            dev runs as its OWN unix user auth-dev under /home/auth-dev/apps/dev with
+#            its own php-fpm pool, so code from the pre-review `dev` branch cannot read
+#            the staging/production .env.local (api-auth#18 Security review)
 #   config:  /home/auth/apps/<env>/.env.local lives on the server (Supabase credentials,
 #            TeamPass item 90); the deploy fails if it is missing
 #   database: Supabase Postgres. No migrations run here: the inherited api-community
 #            migrations are MySQL tenant schema (docs/technical/database-supabase.md)
 #
 # Secrets: AUTH_SSH_HOST, AUTH_SSH_USER, AUTH_SSH_KEY, JUMP_HOST, JUMP_USER, JUMP_PASS.
+# AUTH_SSH_USER/AUTH_SSH_KEY for dev MUST be `dev` environment secrets (auth-dev user
+# and its own key). The job checks the user per target and fails closed, so a dev run
+# never falls back to the repo-level production key.
 name: Deploy
 
 on:
@@ -44,6 +50,7 @@ jobs:
       branch: ${{ steps.set.outputs.branch }}
       app_dir: ${{ steps.set.outputs.app_dir }}
       health_url: ${{ steps.set.outputs.health_url }}
+      ssh_user: ${{ steps.set.outputs.ssh_user }}
     steps:
       - id: set
         env:
@@ -55,19 +62,24 @@ jobs:
               echo "branch=staging" >> "$GITHUB_OUTPUT"
               echo "app_dir=/home/auth/apps/staging" >> "$GITHUB_OUTPUT"
               echo "health_url=https://s-auth.controleonline.com/health" >> "$GITHUB_OUTPUT"
+              echo "ssh_user=auth" >> "$GITHUB_OUTPUT"
               ;;
             master)
               echo "env=master" >> "$GITHUB_OUTPUT"
               echo "branch=master" >> "$GITHUB_OUTPUT"
               echo "app_dir=/home/auth/apps/production" >> "$GITHUB_OUTPUT"
               echo "health_url=https://auth.controleonline.com/health" >> "$GITHUB_OUTPUT"
+              echo "ssh_user=auth" >> "$GITHUB_OUTPUT"
               ;;
             dev)
               # dev host d-auth.controleonline.com (api-auth#18): QA smoke and real SSO login on dev.
+              # `dev` is pre-review code: separate unix user, pool and identity store (no
+              # production Supabase credentials in its .env.local).
               echo "env=dev" >> "$GITHUB_OUTPUT"
               echo "branch=dev" >> "$GITHUB_OUTPUT"
-              echo "app_dir=/home/auth/apps/dev" >> "$GITHUB_OUTPUT"
+              echo "app_dir=/home/auth-dev/apps/dev" >> "$GITHUB_OUTPUT"
               echo "health_url=https://d-auth.controleonline.com/health" >> "$GITHUB_OUTPUT"
+              echo "ssh_user=auth-dev" >> "$GITHUB_OUTPUT"
               ;;
             *)
               echo "Unsupported target: $REF" >&2; exit 1 ;;
@@ -76,7 +88,6 @@ jobs:
   deploy:
     name: "2 · Deploy"
     needs: configure
-    if: needs.configure.outputs.env != 'none'
     runs-on: ubuntu-latest
     environment: ${{ needs.configure.outputs.env == 'master' && 'production' || needs.configure.outputs.env }}
     steps:
@@ -85,7 +96,13 @@ jobs:
           for s in AUTH_SSH_HOST AUTH_SSH_USER AUTH_SSH_KEY JUMP_HOST JUMP_USER JUMP_PASS; do
             eval "v=\${$s}"; test -n "$v" || { echo "Missing secret $s" >&2; exit 1; }
           done
+          # Environment isolation: each target deploys only with its own unix user.
+          if [ "$AUTH_SSH_USER" != "$EXPECTED_SSH_USER" ]; then
+            echo "::error::AUTH_SSH_USER for this environment must be $EXPECTED_SSH_USER (set it as an environment secret)" >&2
+            exit 1
+          fi
         env:
+          EXPECTED_SSH_USER: ${{ needs.configure.outputs.ssh_user }}
           AUTH_SSH_HOST: ${{ secrets.AUTH_SSH_HOST }}
           AUTH_SSH_USER: ${{ secrets.AUTH_SSH_USER }}
           AUTH_SSH_KEY: ${{ secrets.AUTH_SSH_KEY }}
@@ -99,6 +116,7 @@ jobs:
           DEPLOY_BRANCH: ${{ needs.configure.outputs.branch }}
           APP_DIR: ${{ needs.configure.outputs.app_dir }}
           DEPLOY_SHA: ${{ github.sha }}
+          DEPLOY_ENV: ${{ needs.configure.outputs.env }}
         with:
           host: ${{ secrets.AUTH_SSH_HOST }}
           username: ${{ secrets.AUTH_SSH_USER }}
@@ -107,10 +125,19 @@ jobs:
           proxy_username: ${{ secrets.JUMP_USER }}
           proxy_password: ${{ secrets.JUMP_PASS }}
           command_timeout: 30m
-          envs: DEPLOY_BRANCH,APP_DIR,DEPLOY_SHA
+          envs: DEPLOY_BRANCH,APP_DIR,DEPLOY_SHA,DEPLOY_ENV
           script: |
             set -euo pipefail
             export PATH="$HOME/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+            if [ "$DEPLOY_ENV" = "dev" ]; then
+              # Fail closed: the dev user must not reach staging/production config.
+              for d in /home/auth/apps/production /home/auth/apps/staging; do
+                if [ -r "$d/.env.local" ] || [ -x "$d" ]; then
+                  echo "Isolation check failed: $(id -un) can reach $d" >&2
+                  exit 1
+                fi
+              done
+            fi
             if [ ! -d "$APP_DIR/.git" ]; then
               git clone --branch "$DEPLOY_BRANCH" https://github.com/ControleOnline/api-auth.git "$APP_DIR"
             fi
