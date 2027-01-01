@@ -1,4 +1,4 @@
-# api-auth deploy (auth.controleonline.com, ControleOnline/api-platform-multi-tenancy#55).
+# api-auth deploy (auth / s-auth / d-auth .controleonline.com, ControleOnline/api-platform-multi-tenancy#55, api-auth#18).
 #
 # api-auth is a fork of api-community but it does NOT share its hosts: the inherited
 # pipeline targeted /var/www/api-community and s.controleonline.com, and running it
@@ -26,7 +26,7 @@ on:
         description: "Environment"
         required: true
         type: choice
-        options: [staging, master]
+        options: [dev, staging, master]
 
 permissions:
   contents: read
@@ -63,9 +63,11 @@ jobs:
               echo "health_url=https://auth.controleonline.com/health" >> "$GITHUB_OUTPUT"
               ;;
             dev)
-              # dev is the integration branch; api-auth has no dev host (QA reviews the PR).
-              echo "env=none" >> "$GITHUB_OUTPUT"
-              echo "::notice::api-auth has no dev environment; nothing to deploy for dev"
+              # dev host d-auth.controleonline.com (api-auth#18): QA smoke and real SSO login on dev.
+              echo "env=dev" >> "$GITHUB_OUTPUT"
+              echo "branch=dev" >> "$GITHUB_OUTPUT"
+              echo "app_dir=/home/auth/apps/dev" >> "$GITHUB_OUTPUT"
+              echo "health_url=https://d-auth.controleonline.com/health" >> "$GITHUB_OUTPUT"
               ;;
             *)
               echo "Unsupported target: $REF" >&2; exit 1 ;;
@@ -76,7 +78,7 @@ jobs:
     needs: configure
     if: needs.configure.outputs.env != 'none'
     runs-on: ubuntu-latest
-    environment: ${{ needs.configure.outputs.env == 'master' && 'production' || 'staging' }}
+    environment: ${{ needs.configure.outputs.env == 'master' && 'production' || needs.configure.outputs.env }}
     steps:
       - name: Validate required secrets
         run: |
