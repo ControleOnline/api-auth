@@ -117,7 +117,7 @@ class IdentityEmailService
     public function confirmRecovery(string $email, string $code, string $newPassword): array
     {
         $email = self::realEmail($email);
-        if ($email === null || strlen($newPassword) < self::MIN_PASSWORD_LENGTH) {
+        if ($email === null || strlen($newPassword) < self::MIN_PASSWORD_LENGTH || !PasswordRule::hashable($newPassword)) {
             return ['status' => 'invalid'];
         }
         $identity = $this->repository->findIdentity('email', $email);

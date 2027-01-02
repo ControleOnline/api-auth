@@ -107,6 +107,33 @@ final class LocalIdentityProviderTest extends TestCase
         $admin->createTechnicalUser('ana2@example.com', 'x');
     }
 
+    public function testUnknownAccountUsesAConstantBcryptDecoyAndNeverThrows(): void
+    {
+        $info = password_get_info(LocalPasswordClient::DECOY_HASH);
+        self::assertSame(PASSWORD_BCRYPT, $info['algo']);
+        self::assertSame(password_get_info(password_hash('x', PASSWORD_DEFAULT))['options']['cost'], $info['options']['cost'], 'decoy cost must match real hashes');
+
+        $passwords = new LocalPasswordClient($this->store);
+        foreach (['x', "a\0b", "\0", str_repeat('p', 100)] as $password) {
+            self::assertNull($passwords->verify('email', 'nobody@example.com', $password));
+        }
+    }
+
+    public function testPasswordsWithANulByteAreRefusedBeforeHashing(): void
+    {
+        $admin = new LocalAdminClient($this->store, $this->logger);
+        $id = $admin->inviteUser('ana@example.com');
+        try {
+            $admin->updatePassword($id, "correct\0horse");
+            self::fail('a NUL byte must be refused');
+        } catch (\InvalidArgumentException) {
+            self::assertNull($this->store->credentialById($id)['password_hash']);
+        }
+
+        $this->expectException(\InvalidArgumentException::class);
+        $admin->createTechnicalUser('joao.t1@usuarios.controleonline.com', "tenant\0pass");
+    }
+
     public function testUpdatePasswordOfAnUnknownUserFails(): void
     {
         $this->expectException(\RuntimeException::class);

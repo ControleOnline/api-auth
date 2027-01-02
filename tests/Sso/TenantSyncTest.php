@@ -39,6 +39,13 @@ final class TenantSyncTest extends TestCase
         return $this->sso->register(['tenant_host' => self::HOST, 'tenant_id' => '1', 'login' => $login, 'legacy_user_id' => $uid, 'people_id' => $people, 'roles' => ['manager']]);
     }
 
+    public function testRegisterRefusesATenantPasswordWithANulByteAsInvalid(): void
+    {
+        // bcrypt throws on NUL since PHP 8.4: refuse it as input (4xx) before any identity is created (api-auth#18)
+        $r = $this->sso->register(['tenant_host' => self::HOST, 'tenant_id' => '1', 'login' => 'joao', 'legacy_user_id' => 20, 'password' => "a\0b"]);
+        self::assertSame(['status' => 'invalid'], $r);
+    }
+
     public function testRevokeCutsAndReactivateRestoresTheLinkItHad(): void
     {
         self::assertSame('created', $this->register(10, 'ana@x.com', 100)['status']);

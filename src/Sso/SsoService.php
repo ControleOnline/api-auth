@@ -239,7 +239,8 @@ class SsoService
         $host = strtolower(trim((string) ($in['tenant_host'] ?? '')));
         $legacyUserId = (int) ($in['legacy_user_id'] ?? 0);
         $login = trim((string) ($in['login'] ?? ''));
-        if ($host === '' || $legacyUserId <= 0 || ($login === '' && empty($in['email']))) {
+        if ($host === '' || $legacyUserId <= 0 || ($login === '' && empty($in['email']))
+            || (is_string($in['password'] ?? null) && !PasswordRule::hashable($in['password']))) {
             return ['status' => 'invalid'];
         }
         $companies = array_key_exists('companies', $in) ? OperableRole::companies($in['companies']) : null;

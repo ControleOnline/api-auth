@@ -10,7 +10,13 @@ namespace App\Sso;
  */
 class LocalPasswordClient extends SupabasePasswordClient
 {
-    private static ?string $decoyHash = null;
+    /**
+     * Precomputed bcrypt (cost 12, the PASSWORD_DEFAULT cost since PHP 8.4) of a fixed non-secret string.
+     * It is never an account's hash; it only spends the same verify time as a real account. It must stay a
+     * constant: hashing random_bytes() at runtime threw ValueError on a NUL byte (~6% of unknown-account
+     * logins returned 500, which also revealed that the address does not exist).
+     */
+    public const DECOY_HASH = '$2y$12$sYrKU8iHVrbjTxqo1FQzFO8IFm38Rxq/KCtMfcz2WKvMlobCc/zd.';
 
     public function __construct(private LocalIdentityStore $store) {}
 
@@ -20,7 +26,7 @@ class LocalPasswordClient extends SupabasePasswordClient
         $hash = $credential['password_hash'] ?? null;
         if ($hash === null) {
             // same hashing cost for unknown accounts, so timing does not reveal which addresses exist
-            password_verify($password, self::$decoyHash ??= password_hash(random_bytes(16), PASSWORD_DEFAULT));
+            password_verify($password, self::DECOY_HASH);
 
             return null;
         }
