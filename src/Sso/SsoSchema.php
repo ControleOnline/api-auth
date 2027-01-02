@@ -368,6 +368,33 @@ SQL,
                 tenant_host VARCHAR(191) NULL,
                 detail JSON NULL
             )' . $table,
+            // Central session (app-community#2331); times are UTC (see CentralSessionStore::mysqlTime).
+            'CREATE TABLE IF NOT EXISTS sso_session (
+                id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                identity_id CHAR(36) NOT NULL,
+                family CHAR(36) NOT NULL,
+                token_hash CHAR(64) NOT NULL UNIQUE,
+                tenant_host VARCHAR(191) NULL,
+                company_id BIGINT NULL,
+                client VARCHAR(64) NOT NULL,
+                expires_at DATETIME(6) NOT NULL,
+                family_expires_at DATETIME(6) NOT NULL,
+                used_at DATETIME(6) NULL,
+                revoked_at DATETIME(6) NULL,
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                KEY sso_session_family_idx (family),
+                KEY sso_session_identity_idx (identity_id)
+            )' . $table,
+            'CREATE TABLE IF NOT EXISTS sso_handoff (
+                code_hash CHAR(64) NOT NULL PRIMARY KEY,
+                identity_id CHAR(36) NOT NULL,
+                redirect_uri TEXT NOT NULL,
+                tenant_host VARCHAR(191) NOT NULL,
+                company_id BIGINT NULL,
+                expires_at DATETIME(6) NOT NULL,
+                used_at DATETIME(6) NULL,
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+            )' . $table,
         ];
     }
 

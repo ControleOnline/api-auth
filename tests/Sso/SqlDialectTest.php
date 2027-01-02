@@ -18,14 +18,17 @@ final class SqlDialectTest extends TestCase
 {
     /** @var list<string> */
     private array $sql = [];
+    /** @var list<array<string,mixed>> */
+    private array $params = [];
 
     private function repository(bool $mysql): SsoRepository
     {
         $this->sql = [];
         $connection = $this->createStub(Connection::class);
         $connection->method('getDatabasePlatform')->willReturn($mysql ? new MySQL80Platform() : new PostgreSQLPlatform());
-        $capture = function (string $sql): int {
+        $capture = function (string $sql, array $params = []): int {
             $this->sql[] = $sql;
+            $this->params[] = $params;
 
             return 1;
         };
@@ -35,8 +38,15 @@ final class SqlDialectTest extends TestCase
 
             return '3';
         });
-        $connection->method('fetchAssociative')->willReturnCallback(function (string $sql): false {
+        $connection->method('fetchAssociative')->willReturnCallback(function (string $sql): array|false {
             $this->sql[] = $sql;
+            if (str_contains($sql, 'FROM sso_session')) {
+                return ['id' => 1, 'identity_id' => 'i', 'family' => 'f', 'tenant_host' => 'h', 'company_id' => null, 'client' => 'app',
+                    'used_at' => null, 'revoked_at' => null, 'expired' => 0, 'family_expires_at' => '2027-01-02 13:00:00.000000'];
+            }
+            if (str_contains($sql, 'FROM sso_handoff')) {
+                return ['identity_id' => 'i', 'redirect_uri' => 'https://a.example/cb', 'tenant_host' => 'h', 'company_id' => '7'];
+            }
 
             return false;
         });
@@ -102,6 +112,24 @@ final class SqlDialectTest extends TestCase
                 self::assertStringNotContainsString($pg, $sql, $sql);
             }
         }
+    }
+
+    public function testMysqlCentralSessionTimesAreUtcAndHandoffIsSingleUse(): void
+    {
+        $repo = $this->repository(true);
+        $repo->createSession(['identity_id' => 'i', 'family' => 'f', 'token_hash' => 'h', 'tenant_host' => 'h', 'company_id' => null,
+            'client' => 'app', 'expires_at' => '2027-01-02T10:00:00Z', 'family_expires_at' => '2027-01-09T10:00:00Z']);
+        self::assertSame('2027-01-02 10:00:00', $this->params[0]['expires_at']);
+        self::assertSame('2027-01-09 10:00:00', $this->params[0]['family_expires_at']);
+
+        $session = $repo->findSession('h');
+        self::assertSame('2027-01-02T13:00:00Z', $session['family_expires_at'], 'MySQL DATETIME is read back as UTC');
+        self::assertFalse($session['expired']);
+
+        $handoff = $repo->consumeHandoff('code');
+        self::assertSame(7, $handoff['company_id']);
+        self::assertStringContainsString('FOR UPDATE', $this->sql[2]);
+        self::assertStringStartsWith('UPDATE sso_handoff SET used_at = NOW(6)', $this->sql[3]);
     }
 
     public function testMysqlSchemaCoversEveryTableWithoutPostgresTypes(): void
