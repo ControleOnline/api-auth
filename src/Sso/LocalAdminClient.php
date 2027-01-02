@@ -35,7 +35,7 @@ class LocalAdminClient extends SupabaseAdminClient
             throw new \RuntimeException('The local identity provider already has this user.');
         }
 
-        return $this->store->createCredential($email, $password !== null && $password !== '' ? password_hash($password, PASSWORD_DEFAULT) : null);
+        return $this->store->createCredential($email, $password !== null && $password !== '' ? PasswordRule::hash($password) : null);
     }
 
     public function updatePassword(string $authUserId, string $password): void
@@ -43,7 +43,7 @@ class LocalAdminClient extends SupabaseAdminClient
         if (!preg_match('/^[0-9a-f-]{36}$/i', $authUserId)) {
             throw new \InvalidArgumentException('Invalid auth user id.');
         }
-        if (!$this->store->setPasswordHash(strtolower($authUserId), password_hash($password, PASSWORD_DEFAULT))) {
+        if (!$this->store->setPasswordHash(strtolower($authUserId), PasswordRule::hash($password))) {
             throw new \RuntimeException('Unknown local auth user.');
         }
     }
