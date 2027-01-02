@@ -231,4 +231,214 @@ SQL,
         'DROP TRIGGER IF EXISTS sso_auth_users_email_guard ON auth.users',
         'DROP FUNCTION IF EXISTS sso_auth_users_email_guard()',
     ];
+
+    /**
+     * Same model on MySQL 8 (api-auth#18): ONLY for the dev database (free Locaweb `co_dev`, owner's order
+     * 2027-01-02). Differences from Postgres:
+     * - uuid → CHAR(36) generated in PHP (SqlDialect::uuid), timestamptz → DATETIME(6) (session in UTC), jsonb → JSON;
+     * - the e-mail rule is a CHECK (MySQL >= 8.0.16 enforces it) on a binary-collated column, so case counts;
+     * - partial unique indexes (`WHERE is_primary`, `WHERE is_default`, pending merge pair) → unique index on a
+     *   STORED generated column that is NULL outside the condition (NULLs never collide);
+     * - no ON DELETE CASCADE from sso_identity: MySQL forbids it on the base column of a generated column, and no
+     *   code path deletes identities.
+     * Tables only (no backfill): the dev database starts empty.
+     *
+     * @return list<string>
+     */
+    public static function mysql(): array
+    {
+        $email = static fn (string $column): string => sprintf(
+            "%1\$s = LOWER(TRIM(%1\$s)) AND CHAR_LENGTH(%1\$s) <= 254 AND LOCATE('..', %1\$s) = 0"
+            . " AND LOCATE('@', %1\$s) BETWEEN 2 AND 65 AND %1\$s REGEXP '%2\$s'",
+            $column,
+            str_replace('\\', '\\\\', EmailRule::REGEX)
+        );
+        $table = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
+
+        return [
+            'CREATE TABLE IF NOT EXISTS sso_identity (
+                id CHAR(36) NOT NULL PRIMARY KEY,
+                auth_user_id CHAR(36) NULL UNIQUE,
+                email VARCHAR(254) COLLATE utf8mb4_bin NOT NULL,
+                phone VARCHAR(64) NULL,
+                technical_email TINYINT(1) NOT NULL DEFAULT 0,
+                status VARCHAR(16) NOT NULL DEFAULT \'active\',
+                migration_batch VARCHAR(191) NULL,
+                merged_into CHAR(36) NULL,
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                CONSTRAINT sso_identity_status_chk CHECK (status IN (\'active\',\'disabled\')),
+                CONSTRAINT sso_identity_email_valid CHECK (' . $email('email') . '),
+                CONSTRAINT sso_identity_merged_fk FOREIGN KEY (merged_into) REFERENCES sso_identity(id)
+            )' . $table,
+            'CREATE TABLE IF NOT EXISTS sso_identity_email (
+                id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                identity_id CHAR(36) NOT NULL,
+                email VARCHAR(254) COLLATE utf8mb4_bin NOT NULL,
+                auth_user_id CHAR(36) NULL UNIQUE,
+                is_primary TINYINT(1) NOT NULL DEFAULT 0,
+                verified_at DATETIME(6) NULL,
+                source VARCHAR(32) NOT NULL,
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                primary_identity CHAR(36) GENERATED ALWAYS AS (IF(is_primary, identity_id, NULL)) STORED,
+                UNIQUE KEY sso_identity_email_global_uq (email),
+                UNIQUE KEY sso_identity_email_primary_uq (primary_identity),
+                KEY sso_identity_email_identity_idx (identity_id),
+                CONSTRAINT sso_identity_email_valid_chk CHECK (' . $email('email') . '),
+                CONSTRAINT sso_identity_email_identity_fk FOREIGN KEY (identity_id) REFERENCES sso_identity(id)
+            )' . $table,
+            'CREATE TABLE IF NOT EXISTS sso_identity_merge (
+                id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                target_identity_id CHAR(36) NOT NULL,
+                source_identity_id CHAR(36) NOT NULL,
+                email VARCHAR(254) NULL,
+                reason VARCHAR(64) NOT NULL,
+                status VARCHAR(16) NOT NULL DEFAULT \'pending\',
+                evidence JSON NULL,
+                decided_by VARCHAR(191) NULL,
+                decided_at DATETIME(6) NULL,
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                pending_pair VARCHAR(73) GENERATED ALWAYS AS (IF(status = \'pending\', CONCAT(LEAST(target_identity_id, source_identity_id), \'|\', GREATEST(target_identity_id, source_identity_id)), NULL)) STORED,
+                UNIQUE KEY sso_identity_merge_pending_uq (pending_pair),
+                CONSTRAINT sso_identity_merge_status_chk CHECK (status IN (\'pending\',\'applied\',\'rejected\')),
+                CONSTRAINT sso_identity_merge_distinct_chk CHECK (target_identity_id <> source_identity_id),
+                CONSTRAINT sso_identity_merge_target_fk FOREIGN KEY (target_identity_id) REFERENCES sso_identity(id),
+                CONSTRAINT sso_identity_merge_source_fk FOREIGN KEY (source_identity_id) REFERENCES sso_identity(id)
+            )' . $table,
+            'CREATE TABLE IF NOT EXISTS sso_tenant_link (
+                id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                identity_id CHAR(36) NOT NULL,
+                tenant_host VARCHAR(191) NOT NULL,
+                tenant_id VARCHAR(191) NULL,
+                legacy_user_id INT NOT NULL,
+                people_id INT NULL,
+                legacy_login VARCHAR(191) NULL,
+                role VARCHAR(32) NOT NULL,
+                status VARCHAR(16) NOT NULL DEFAULT \'active\',
+                revoked_from VARCHAR(16) NULL,
+                is_default TINYINT(1) NOT NULL DEFAULT 0,
+                migration_batch VARCHAR(191) NULL,
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                default_identity CHAR(36) GENERATED ALWAYS AS (IF(is_default, identity_id, NULL)) STORED,
+                UNIQUE KEY sso_tenant_link_uq (identity_id, tenant_host, legacy_user_id),
+                UNIQUE KEY sso_tenant_link_default_uq (default_identity),
+                KEY sso_tenant_link_host_idx (tenant_host),
+                KEY sso_tenant_link_legacy_idx (tenant_host, legacy_user_id),
+                CONSTRAINT sso_tenant_link_status_chk CHECK (status IN (\'active\',\'revoked\',\'review\')),
+                CONSTRAINT sso_tenant_link_revoked_from_chk CHECK (revoked_from IN (\'active\',\'review\')),
+                CONSTRAINT sso_tenant_link_identity_fk FOREIGN KEY (identity_id) REFERENCES sso_identity(id)
+            )' . $table,
+            'CREATE TABLE IF NOT EXISTS sso_company_link (
+                id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_link_id BIGINT NOT NULL,
+                company_people_id INT NOT NULL,
+                role VARCHAR(32) NOT NULL,
+                status VARCHAR(16) NOT NULL DEFAULT \'active\',
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                UNIQUE KEY sso_company_link_uq (tenant_link_id, company_people_id),
+                CONSTRAINT sso_company_link_status_chk CHECK (status IN (\'active\',\'revoked\')),
+                CONSTRAINT sso_company_link_tenant_fk FOREIGN KEY (tenant_link_id) REFERENCES sso_tenant_link(id) ON DELETE CASCADE
+            )' . $table,
+            'CREATE TABLE IF NOT EXISTS sso_people_domain (
+                domain VARCHAR(191) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+                tenant_host VARCHAR(191) NOT NULL,
+                people_id INT NOT NULL,
+                company_name VARCHAR(255) NULL,
+                domain_type VARCHAR(32) NOT NULL,
+                app_type VARCHAR(32) NULL,
+                api_domain VARCHAR(191) NULL,
+                theme JSON NULL,
+                synced_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                KEY sso_people_domain_company_idx (tenant_host, people_id),
+                CONSTRAINT sso_people_domain_lower_chk CHECK (domain = LOWER(domain))
+            )' . $table,
+            'CREATE TABLE IF NOT EXISTS sso_rate_limit (
+                bucket VARCHAR(191) NOT NULL PRIMARY KEY,
+                window_start DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                hits INT NOT NULL DEFAULT 0
+            )' . $table,
+            'CREATE TABLE IF NOT EXISTS sso_audit (
+                id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                actor VARCHAR(191) NOT NULL,
+                action VARCHAR(64) NOT NULL,
+                identity_id CHAR(36) NULL,
+                tenant_host VARCHAR(191) NULL,
+                detail JSON NULL
+            )' . $table,
+            // Central session (app-community#2331); times are UTC (see CentralSessionStore::mysqlTime).
+            'CREATE TABLE IF NOT EXISTS sso_session (
+                id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                identity_id CHAR(36) NOT NULL,
+                family CHAR(36) NOT NULL,
+                token_hash CHAR(64) NOT NULL UNIQUE,
+                tenant_host VARCHAR(191) NULL,
+                company_id BIGINT NULL,
+                client VARCHAR(64) NOT NULL,
+                expires_at DATETIME(6) NOT NULL,
+                family_expires_at DATETIME(6) NOT NULL,
+                used_at DATETIME(6) NULL,
+                revoked_at DATETIME(6) NULL,
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                KEY sso_session_family_idx (family),
+                KEY sso_session_identity_idx (identity_id)
+            )' . $table,
+            'CREATE TABLE IF NOT EXISTS sso_handoff (
+                code_hash CHAR(64) NOT NULL PRIMARY KEY,
+                identity_id CHAR(36) NOT NULL,
+                redirect_uri TEXT NOT NULL,
+                tenant_host VARCHAR(191) NOT NULL,
+                company_id BIGINT NULL,
+                expires_at DATETIME(6) NOT NULL,
+                used_at DATETIME(6) NULL,
+                created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+            )' . $table,
+        ];
+    }
+
+    /**
+     * Credentials of the LOCAL identity provider (api-auth#18, dev only, see IdentityProviderFactory): what Supabase
+     * Auth keeps in `auth.users` when the provider is `supabase`. Password and OTP are stored hashed (password_hash);
+     * `expires_at` is a unix timestamp, so it does not depend on the session time zone.
+     *
+     * @return list<string>
+     */
+    public static function localIdentity(bool $mysql): array
+    {
+        if ($mysql) {
+            return [
+                'CREATE TABLE IF NOT EXISTS sso_local_credential (
+                    auth_user_id CHAR(36) NOT NULL PRIMARY KEY,
+                    email VARCHAR(254) COLLATE utf8mb4_bin NOT NULL UNIQUE,
+                    password_hash VARCHAR(255) NULL,
+                    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci',
+                'CREATE TABLE IF NOT EXISTS sso_local_otp (
+                    email VARCHAR(254) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+                    code_hash VARCHAR(255) NOT NULL,
+                    expires_at BIGINT NOT NULL,
+                    attempts INT NOT NULL DEFAULT 0
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci',
+            ];
+        }
+
+        return [
+            'CREATE TABLE IF NOT EXISTS sso_local_credential (
+                auth_user_id uuid PRIMARY KEY,
+                email text NOT NULL UNIQUE,
+                password_hash text NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )',
+            'CREATE TABLE IF NOT EXISTS sso_local_otp (
+                email text PRIMARY KEY,
+                code_hash text NOT NULL,
+                expires_at bigint NOT NULL,
+                attempts integer NOT NULL DEFAULT 0
+            )',
+        ];
+    }
 }

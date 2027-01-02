@@ -4,10 +4,12 @@ doctrine:
         # not on the MySQL of api-community. Use the Supabase session pooler
         # (port 5432): the transaction pooler (6543) breaks PDO server-side
         # prepared statements.
+        # Dev only (api-auth#18, owner's order 2027-01-02): the free Locaweb MySQL `co_dev`,
+        # DATABASE_DRIVER=pdo_mysql + DATABASE_SERVER_VERSION=8.0 + DATABASE_CHARSET=utf8mb4 (see SqlDialect).
         logging: true
         driver: "%env(resolve:DATABASE_DRIVER)%"
-        server_version: "17"
-        charset: utf8
+        server_version: "%env(DATABASE_SERVER_VERSION)%"
+        charset: "%env(DATABASE_CHARSET)%"
         host: "%env(resolve:DATABASE_HOST)%"
         port: "%env(resolve:DATABASE_PORT)%"
         dbname: "%env(resolve:DATABASE_NAME)%"

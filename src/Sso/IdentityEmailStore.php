@@ -41,7 +41,10 @@ trait IdentityEmailStore
     public function addVerifiedEmail(string $identityId, string $email, string $source): bool
     {
         return 1 === $this->connection->executeStatement(
-            'INSERT INTO sso_identity_email (identity_id, email, is_primary, verified_at, source) VALUES (:i, :e, false, now(), :s) ON CONFLICT DO NOTHING',
+            $this->sql(
+                'INSERT INTO sso_identity_email (identity_id, email, is_primary, verified_at, source) VALUES (:i, :e, false, now(), :s) ON CONFLICT DO NOTHING',
+                'INSERT IGNORE INTO sso_identity_email (identity_id, email, is_primary, verified_at, source) VALUES (:i, :e, false, NOW(6), :s)'
+            ),
             ['i' => $identityId, 'e' => $email, 's' => $source]
         );
     }
@@ -59,7 +62,7 @@ trait IdentityEmailStore
             }
             $this->connection->executeStatement('UPDATE sso_identity_email SET is_primary = false WHERE identity_id = :i', ['i' => $identityId]);
             $this->connection->executeStatement('UPDATE sso_identity_email SET is_primary = true WHERE identity_id = :i AND lower(email) = :e', ['i' => $identityId, 'e' => $email]);
-            $this->connection->executeStatement('UPDATE sso_identity SET email = :e, updated_at = now() WHERE id = :i', ['i' => $identityId, 'e' => $email]);
+            $this->connection->executeStatement($this->sql('UPDATE sso_identity SET email = :e, updated_at = now() WHERE id = :i'), ['i' => $identityId, 'e' => $email]);
 
             return true;
         });
@@ -77,6 +80,9 @@ trait IdentityEmailStore
     /** Opens (or returns the already pending) merge request between two identities. */
     public function requestMerge(string $targetId, string $sourceId, ?string $email, string $reason, array $evidence = []): int
     {
+        if ($this->dialect()->isMysql()) {
+            return $this->requestMergeMysql($targetId, $sourceId, $email, $reason, $evidence);
+        }
         $id = $this->connection->fetchOne(
             'INSERT INTO sso_identity_merge (target_identity_id, source_identity_id, email, reason, evidence) VALUES (:t, :s, :e, :r, CAST(:ev AS jsonb))
              ON CONFLICT DO NOTHING RETURNING id',
@@ -91,6 +97,23 @@ trait IdentityEmailStore
         }
 
         return (int) $id;
+    }
+
+    /** MySQL twin of requestMerge (api-auth#18): the pending pair is unique through the generated `pending_pair` column. */
+    private function requestMergeMysql(string $targetId, string $sourceId, ?string $email, string $reason, array $evidence): int
+    {
+        $created = $this->connection->executeStatement(
+            'INSERT IGNORE INTO sso_identity_merge (target_identity_id, source_identity_id, email, reason, evidence) VALUES (:t, :s, :e, :r, :ev)',
+            ['t' => $targetId, 's' => $sourceId, 'e' => $email, 'r' => $reason, 'ev' => json_encode($evidence, JSON_THROW_ON_ERROR)]
+        );
+        if ($created === 1) {
+            return (int) $this->connection->lastInsertId();
+        }
+
+        return (int) $this->connection->fetchOne(
+            'SELECT id FROM sso_identity_merge WHERE status = \'pending\' AND pending_pair = CONCAT(LEAST(:t, :s), \'|\', GREATEST(:t, :s))',
+            ['t' => $targetId, 's' => $sourceId]
+        );
     }
 
     /** @return list<array<string,mixed>> */
@@ -117,7 +140,7 @@ trait IdentityEmailStore
     public function closeMergeRequest(int $id, string $status, string $actor): void
     {
         $this->connection->executeStatement(
-            'UPDATE sso_identity_merge SET status = :s, decided_by = :a, decided_at = now() WHERE id = :id AND status = \'pending\'',
+            $this->sql('UPDATE sso_identity_merge SET status = :s, decided_by = :a, decided_at = now() WHERE id = :id AND status = \'pending\''),
             ['id' => $id, 's' => $status, 'a' => $actor]
         );
     }
@@ -133,12 +156,16 @@ trait IdentityEmailStore
             $this->connection->executeStatement('UPDATE sso_identity_email SET identity_id = :t, is_primary = false WHERE identity_id = :s', $p);
             // the same legacy user already linked to the target: keep the target's row
             $this->connection->executeStatement(
-                'DELETE FROM sso_tenant_link s USING sso_tenant_link t
+                $this->sql(
+                    'DELETE FROM sso_tenant_link s USING sso_tenant_link t
                   WHERE s.identity_id = :s AND t.identity_id = :t AND t.tenant_host = s.tenant_host AND t.legacy_user_id = s.legacy_user_id',
+                    'DELETE s FROM sso_tenant_link s JOIN sso_tenant_link t ON t.tenant_host = s.tenant_host AND t.legacy_user_id = s.legacy_user_id
+                  WHERE s.identity_id = :s AND t.identity_id = :t'
+                ),
                 $p
             );
-            $this->connection->executeStatement('UPDATE sso_tenant_link SET identity_id = :t, is_default = false, updated_at = now() WHERE identity_id = :s', $p);
-            $this->connection->executeStatement('UPDATE sso_identity SET status = \'disabled\', merged_into = :t, updated_at = now() WHERE id = :s', $p);
+            $this->connection->executeStatement($this->sql('UPDATE sso_tenant_link SET identity_id = :t, is_default = false, updated_at = now() WHERE identity_id = :s'), $p);
+            $this->connection->executeStatement($this->sql('UPDATE sso_identity SET status = \'disabled\', merged_into = :t, updated_at = now() WHERE id = :s'), $p);
         });
     }
 

@@ -23,6 +23,15 @@ class Kernel extends BaseKernel
     public function boot(): void
     {
         parent::boot();
+        // api-auth#18: the local identity provider (dev only) must never boot on staging/production.
+        $env = static fn (string $name): string => (string) ($_SERVER[$name] ?? $_ENV[$name] ?? '');
+        Sso\IdentityProviderFactory::assertAllowed(
+            $env('SSO_IDENTITY_PROVIDER'),
+            $env('SSO_ALLOW_LOCAL_IDENTITY'),
+            $env('SUPABASE_URL'),
+            $env('SUPABASE_ANON_KEY'),
+            $env('SUPABASE_SERVICE_KEY'),
+        );
         !defined('APP_NAME') ? define('APP_NAME', $this->getContainer()->getParameter('app_name')) : false;
         date_default_timezone_set($this->getContainer()->getParameter('timezone'));
     }
