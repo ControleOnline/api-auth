@@ -102,7 +102,7 @@ trait TenantLinkSyncStore
         }
 
         return (int) $this->connection->executeStatement(
-            'UPDATE sso_tenant_link SET ' . implode(', ', $sets) . ', updated_at = now() WHERE tenant_host = :h AND legacy_user_id = :u',
+            $this->sql('UPDATE sso_tenant_link SET ' . implode(', ', $sets) . ', updated_at = now() WHERE tenant_host = :h AND legacy_user_id = :u'),
             $params
         );
     }
