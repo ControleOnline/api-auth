@@ -12,7 +12,8 @@ services:
 
     App\:
         resource: "../src/*"
-        exclude: "../src/{Kernel.php}"
+        # Local* clients are built by IdentityProviderFactory only (never autowired on their own).
+        exclude: "../src/{Kernel.php,Sso/LocalPasswordClient.php,Sso/LocalEmailOtpClient.php,Sso/LocalAdminClient.php}"
 
     App\Controller\:
         resource: "../src/Controller"
@@ -30,14 +31,21 @@ services:
             $secret: '%env(SSO_TICKET_SECRET)%'
             $ttlSeconds: 300
     App\Sso\CentralToken: '@app.sso.token'
-    App\Sso\SupabasePasswordClient:
+    # Who holds the passwords (api-auth#18): Supabase Auth (default) or the local provider (dev only, fail-closed).
+    App\Sso\IdentityProviderFactory:
         arguments:
+            $provider: '%env(SSO_IDENTITY_PROVIDER)%'
+            $allowLocal: '%env(SSO_ALLOW_LOCAL_IDENTITY)%'
             $supabaseUrl: '%env(SUPABASE_URL)%'
             $anonKey: '%env(SUPABASE_ANON_KEY)%'
-    App\Sso\SupabaseAdminClient:
-        arguments:
-            $supabaseUrl: '%env(SUPABASE_URL)%'
             $serviceKey: '%env(SUPABASE_SERVICE_KEY)%'
+    App\Sso\SupabasePasswordClient:
+        factory: ['@App\Sso\IdentityProviderFactory', 'passwords']
+    App\Sso\SupabaseAdminClient:
+        factory: ['@App\Sso\IdentityProviderFactory', 'admin']
+    # Dev database on MySQL (api-auth#18): UTC session; no-op on Postgres.
+    App\Sso\MysqlUtcSessionMiddleware:
+        tags: ['doctrine.middleware']
     App\Sso\SsoService:
         arguments:
             $tokens: '@app.sso.token'
@@ -50,9 +58,7 @@ services:
             $controlPlaneKey: '%env(SSO_CONTROL_PLANE_KEY)%'
     # N verified e-mails per person, recovery by any of them, merge decisions (api-auth#5, Luiz 28/12)
     App\Sso\SupabaseEmailOtpClient:
-        arguments:
-            $supabaseUrl: '%env(SUPABASE_URL)%'
-            $anonKey: '%env(SUPABASE_ANON_KEY)%'
+        factory: ['@App\Sso\IdentityProviderFactory', 'otp']
     App\Sso\IdentityEmailService:
         arguments:
             $tokens: '@app.sso.token'

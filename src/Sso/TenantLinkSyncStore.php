@@ -45,8 +45,8 @@ trait TenantLinkSyncStore
             return [];
         }
         $rows = $this->connection->fetchAllAssociative(
-            'SELECT identity_id::text AS identity_id, lower(email) AS email FROM sso_identity_email
-              WHERE verified_at IS NOT NULL AND identity_id::text IN (?)',
+            $this->sql('SELECT identity_id::text AS identity_id, lower(email) AS email FROM sso_identity_email
+              WHERE verified_at IS NOT NULL AND identity_id::text IN (?)'),
             [array_values($identityIds)],
             [\Doctrine\DBAL\ArrayParameterType::STRING]
         );
@@ -68,15 +68,15 @@ trait TenantLinkSyncStore
         $params = ['h' => strtolower($tenantHost), 'u' => $legacyUserId];
         if ($status === 'revoked') {
             return (int) $this->connection->executeStatement(
-                'UPDATE sso_tenant_link SET revoked_from = status, status = \'revoked\', is_default = false, updated_at = now()
-                  WHERE tenant_host = :h AND legacy_user_id = :u AND status <> \'revoked\'',
+                $this->sql('UPDATE sso_tenant_link SET revoked_from = status, status = \'revoked\', is_default = false, updated_at = now()
+                  WHERE tenant_host = :h AND legacy_user_id = :u AND status <> \'revoked\''),
                 $params
             );
         }
         if ($status === 'active') {
             return (int) $this->connection->executeStatement(
-                'UPDATE sso_tenant_link SET status = COALESCE(revoked_from, \'review\'), revoked_from = NULL, updated_at = now()
-                  WHERE tenant_host = :h AND legacy_user_id = :u AND status = \'revoked\'',
+                $this->sql('UPDATE sso_tenant_link SET status = COALESCE(revoked_from, \'review\'), revoked_from = NULL, updated_at = now()
+                  WHERE tenant_host = :h AND legacy_user_id = :u AND status = \'revoked\''),
                 $params
             );
         }

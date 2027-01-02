@@ -4,13 +4,26 @@ namespace App\Sso;
 
 use Doctrine\DBAL\Connection;
 
-/** Reads/writes the central model on the Supabase Postgres connection. */
+/** Reads/writes the central model: Supabase Postgres in staging/production, Locaweb MySQL in dev (api-auth#18, SqlDialect). */
 class SsoRepository
 {
     use IdentityEmailStore;
     use TenantLinkSyncStore;
 
+    private ?SqlDialect $dialect = null;
+
     public function __construct(private Connection $connection) {}
+
+    /** Postgres statement, or its MySQL twin on the dev database (api-auth#18). See SqlDialect. */
+    protected function sql(string $postgres, ?string $mysql = null): string
+    {
+        return $this->dialect()->pick($postgres, $mysql);
+    }
+
+    protected function dialect(): SqlDialect
+    {
+        return $this->dialect ??= new SqlDialect($this->connection);
+    }
 
     /**
      * Identity of ANY verified e-mail of the person (api-auth#5: N e-mails, one ID). `credential_email` /
@@ -78,12 +91,21 @@ class SsoRepository
     public function createIdentity(string $email, string $authUserId, bool $technical, ?string $batch = null): string
     {
         return (string) $this->connection->transactional(function () use ($email, $authUserId, $technical, $batch): string {
-            $id = (string) $this->connection->fetchOne(
-                'INSERT INTO sso_identity (email, auth_user_id, technical_email, migration_batch) VALUES (:e, :a, :t, :b) RETURNING id',
-                ['e' => $email, 'a' => $authUserId, 't' => $technical ? 'true' : 'false', 'b' => $batch]
-            );
+            if ($this->dialect()->isMysql()) {
+                // MySQL: no RETURNING nor uuid default, the id is generated here.
+                $id = SqlDialect::uuid();
+                $this->connection->executeStatement(
+                    'INSERT INTO sso_identity (id, email, auth_user_id, technical_email, migration_batch) VALUES (:id, :e, :a, :t, :b)',
+                    ['id' => $id, 'e' => $email, 'a' => $authUserId, 't' => $technical ? 1 : 0, 'b' => $batch]
+                );
+            } else {
+                $id = (string) $this->connection->fetchOne(
+                    'INSERT INTO sso_identity (email, auth_user_id, technical_email, migration_batch) VALUES (:e, :a, :t, :b) RETURNING id',
+                    ['e' => $email, 'a' => $authUserId, 't' => $technical ? 'true' : 'false', 'b' => $batch]
+                );
+            }
             $this->connection->executeStatement(
-                'INSERT INTO sso_identity_email (identity_id, email, auth_user_id, is_primary, verified_at, source) VALUES (:i, :e, :a, true, now(), :s)',
+                $this->sql('INSERT INTO sso_identity_email (identity_id, email, auth_user_id, is_primary, verified_at, source) VALUES (:i, :e, :a, true, now(), :s)'),
                 ['i' => $id, 'e' => $email, 'a' => $authUserId, 's' => $technical ? 'technical' : 'identity']
             );
 
@@ -95,8 +117,13 @@ class SsoRepository
     public function upsertLink(string $identityId, string $tenantHost, ?string $tenantId, int $legacyUserId, ?int $peopleId, ?string $legacyLogin, string $role, string $status = 'active', ?string $batch = null): bool
     {
         return 1 === $this->connection->executeStatement(
-            'INSERT INTO sso_tenant_link (identity_id, tenant_host, tenant_id, legacy_user_id, people_id, legacy_login, role, status, migration_batch)
+            $this->sql(
+                'INSERT INTO sso_tenant_link (identity_id, tenant_host, tenant_id, legacy_user_id, people_id, legacy_login, role, status, migration_batch)
              VALUES (:i, :h, :t, :u, :p, :l, :r, :s, :b) ON CONFLICT (identity_id, tenant_host, legacy_user_id) DO NOTHING',
+                // no-op update: 0 affected rows when the link exists, 1 when it was created
+                'INSERT INTO sso_tenant_link (identity_id, tenant_host, tenant_id, legacy_user_id, people_id, legacy_login, role, status, migration_batch)
+             VALUES (:i, :h, :t, :u, :p, :l, :r, :s, :b) ON DUPLICATE KEY UPDATE id = id'
+            ),
             ['i' => $identityId, 'h' => strtolower($tenantHost), 't' => $tenantId, 'u' => $legacyUserId, 'p' => $peopleId, 'l' => $legacyLogin, 'r' => $role, 's' => $status, 'b' => $batch]
         );
     }
@@ -120,7 +147,11 @@ class SsoRepository
         $this->connection->transactional(function () use ($identityId, $tenantHost): void {
             $this->connection->executeStatement('UPDATE sso_tenant_link SET is_default = false WHERE identity_id = :id', ['id' => $identityId]);
             $this->connection->executeStatement(
-                'UPDATE sso_tenant_link SET is_default = true, updated_at = now() WHERE id = (SELECT id FROM sso_tenant_link WHERE identity_id = :id AND tenant_host = :h AND status = \'active\' ORDER BY legacy_user_id LIMIT 1)',
+                $this->sql(
+                    'UPDATE sso_tenant_link SET is_default = true, updated_at = now() WHERE id = (SELECT id FROM sso_tenant_link WHERE identity_id = :id AND tenant_host = :h AND status = \'active\' ORDER BY legacy_user_id LIMIT 1)',
+                    // MySQL cannot select from the table it updates (error 1093); single-table UPDATE takes ORDER BY/LIMIT
+                    'UPDATE sso_tenant_link SET is_default = true, updated_at = NOW(6) WHERE identity_id = :id AND tenant_host = :h AND status = \'active\' ORDER BY legacy_user_id LIMIT 1'
+                ),
                 ['id' => $identityId, 'h' => strtolower($tenantHost)]
             );
         });
@@ -130,7 +161,7 @@ class SsoRepository
     public function revoke(string $identityId, string $tenantHost, string $actor): void
     {
         $this->connection->executeStatement(
-            'UPDATE sso_tenant_link SET revoked_from = status, status = \'revoked\', is_default = false, updated_at = now() WHERE identity_id = :id AND tenant_host = :h AND status <> \'revoked\'',
+            $this->sql('UPDATE sso_tenant_link SET revoked_from = status, status = \'revoked\', is_default = false, updated_at = now() WHERE identity_id = :id AND tenant_host = :h AND status <> \'revoked\''),
             ['id' => $identityId, 'h' => strtolower($tenantHost)]
         );
         $this->audit($actor, 'link.revoke', $identityId, $tenantHost);
@@ -140,7 +171,7 @@ class SsoRepository
     public function findIdentityById(string $identityId): ?array
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT id, auth_user_id, email, phone, status FROM sso_identity WHERE id::text = :id',
+            $this->sql('SELECT id, auth_user_id, email, phone, status FROM sso_identity WHERE id::text = :id'),
             ['id' => $identityId]
         );
 
@@ -161,9 +192,13 @@ class SsoRepository
             );
             foreach ($companies as $company) {
                 $this->connection->executeStatement(
-                    'INSERT INTO sso_company_link (tenant_link_id, company_people_id, role)
+                    $this->sql(
+                        'INSERT INTO sso_company_link (tenant_link_id, company_people_id, role)
                      SELECT id, :c, :r FROM sso_tenant_link WHERE tenant_host = :h AND legacy_user_id = :u
                      ON CONFLICT (tenant_link_id, company_people_id) DO NOTHING',
+                        'INSERT IGNORE INTO sso_company_link (tenant_link_id, company_people_id, role)
+                     SELECT id, :c, :r FROM sso_tenant_link WHERE tenant_host = :h AND legacy_user_id = :u'
+                    ),
                     $params + ['c' => $company['people_id'], 'r' => $company['role']]
                 );
             }
@@ -217,11 +252,18 @@ class SsoRepository
             $this->connection->executeStatement('DELETE FROM sso_people_domain WHERE tenant_host = :h', ['h' => $host]);
             foreach ($domains as $d) {
                 $this->connection->executeStatement(
-                    'INSERT INTO sso_people_domain (domain, tenant_host, people_id, company_name, domain_type, app_type, api_domain, theme, synced_at)
+                    $this->sql(
+                        'INSERT INTO sso_people_domain (domain, tenant_host, people_id, company_name, domain_type, app_type, api_domain, theme, synced_at)
                      VALUES (:d, :h, :p, :n, :t, :a, :api, CAST(:th AS jsonb), now())
                      ON CONFLICT (domain) DO UPDATE SET tenant_host = EXCLUDED.tenant_host, people_id = EXCLUDED.people_id,
                         company_name = EXCLUDED.company_name, domain_type = EXCLUDED.domain_type, app_type = EXCLUDED.app_type,
                         api_domain = EXCLUDED.api_domain, theme = EXCLUDED.theme, synced_at = now()',
+                        'INSERT INTO sso_people_domain (domain, tenant_host, people_id, company_name, domain_type, app_type, api_domain, theme, synced_at)
+                     VALUES (:d, :h, :p, :n, :t, :a, :api, :th, NOW(6))
+                     ON DUPLICATE KEY UPDATE tenant_host = VALUES(tenant_host), people_id = VALUES(people_id),
+                        company_name = VALUES(company_name), domain_type = VALUES(domain_type), app_type = VALUES(app_type),
+                        api_domain = VALUES(api_domain), theme = VALUES(theme), synced_at = NOW(6)'
+                    ),
                     ['d' => $d['domain'], 'h' => $host, 'p' => $d['people_id'], 'n' => $d['company_name'], 't' => $d['domain_type'],
                         'a' => $d['app_type'], 'api' => $d['api_domain'], 'th' => $d['theme'] === null ? null : json_encode($d['theme'], JSON_THROW_ON_ERROR)]
                 );
@@ -232,6 +274,21 @@ class SsoRepository
     /** Counts one hit in a fixed window and returns the hits of the current window. */
     public function hit(string $bucket, int $windowSeconds): int
     {
+        if ($this->dialect()->isMysql()) {
+            // MySQL: no RETURNING. SET runs left to right, so `hits` still sees the old window_start.
+            return (int) $this->connection->transactional(function () use ($bucket, $windowSeconds): int {
+                $this->connection->executeStatement(
+                    'INSERT INTO sso_rate_limit (bucket, window_start, hits) VALUES (:b, NOW(6), 1)
+                     ON DUPLICATE KEY UPDATE
+                        hits = IF(window_start < NOW(6) - INTERVAL :w SECOND, 1, hits + 1),
+                        window_start = IF(window_start < NOW(6) - INTERVAL :w SECOND, NOW(6), window_start)',
+                    ['b' => $bucket, 'w' => $windowSeconds]
+                );
+
+                return (int) $this->connection->fetchOne('SELECT hits FROM sso_rate_limit WHERE bucket = :b', ['b' => $bucket]);
+            });
+        }
+
         return (int) $this->connection->fetchOne(
             'INSERT INTO sso_rate_limit (bucket, window_start, hits) VALUES (:b, now(), 1)
              ON CONFLICT (bucket) DO UPDATE SET
@@ -245,7 +302,10 @@ class SsoRepository
     public function purgeRateLimits(int $olderThanSeconds): void
     {
         $this->connection->executeStatement(
-            'DELETE FROM sso_rate_limit WHERE window_start < now() - make_interval(secs => CAST(:w AS double precision))',
+            $this->sql(
+                'DELETE FROM sso_rate_limit WHERE window_start < now() - make_interval(secs => CAST(:w AS double precision))',
+                'DELETE FROM sso_rate_limit WHERE window_start < NOW(6) - INTERVAL :w SECOND'
+            ),
             ['w' => $olderThanSeconds]
         );
     }
