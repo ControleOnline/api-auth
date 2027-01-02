@@ -5,7 +5,7 @@ doctrine:
         # (port 5432): the transaction pooler (6543) breaks PDO server-side
         # prepared statements.
         # Dev only (api-auth#18, owner's order 2027-01-02): the free Locaweb MySQL `co_dev`,
-        # DATABASE_DRIVER=pdo_mysql + DATABASE_SERVER_VERSION=8.0 + DATABASE_CHARSET=utf8mb4 (see SqlDialect).
+        # DATABASE_DRIVER=pdo_mysql + DATABASE_SERVER_VERSION=5.7.32 (co_dev is Percona MySQL 5.7) + DATABASE_CHARSET=utf8mb4 (see SqlDialect).
         logging: true
         driver: "%env(resolve:DATABASE_DRIVER)%"
         server_version: "%env(DATABASE_SERVER_VERSION)%"

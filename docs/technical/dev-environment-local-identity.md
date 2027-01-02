@@ -11,7 +11,7 @@ nenhuma mudança de comportamento.
 | Variável | Valor no dev |
 | --- | --- |
 | `DATABASE_DRIVER` | `pdo_mysql` |
-| `DATABASE_SERVER_VERSION` | `8.0` |
+| `DATABASE_SERVER_VERSION` | `5.7.32` (o `co_dev` é MySQL 5.7 da Percona) |
 | `DATABASE_CHARSET` | `utf8mb4` |
 | `DATABASE_HOST` / `PORT` / `NAME` / `USER` / `PASSWORD` | do `co_dev` (TeamPass 103) |
 | `SSO_IDENTITY_PROVIDER` | `local` |
@@ -33,9 +33,14 @@ O valor padrão é `supabase`.
   `make_interval`, `jsonb`, `DELETE … USING`) tem uma versão para o MySQL. Nas
   outras, só `now()` e `::text` são reescritos.
 - `MysqlUtcSessionMiddleware`: a sessão do MySQL roda em UTC, como o
-  `timestamptz` do Postgres.
-- `SsoSchema::mysql()`: o mesmo modelo em MySQL 8. Os índices únicos parciais
-  viram colunas geradas; a regra de e-mail vira `CHECK … REGEXP`.
+  `timestamptz` do Postgres, e em modo estrito (`STRICT_ALL_TABLES`): o
+  `sql_mode` global do `co_dev` é vazio, e sem isso o MySQL cortaria valores
+  longos em silêncio em vez de dar erro.
+- `SsoSchema::mysql()`: o mesmo modelo em MySQL. Os índices únicos parciais
+  viram colunas geradas. O `co_dev` é MySQL 5.7, que aceita `CHECK` mas não
+  aplica. Por isso cada `CHECK` (regra de e-mail, listas de status, domínio
+  minúsculo) também tem gatilhos `BEFORE INSERT/UPDATE` com a mesma condição,
+  que devolvem o erro SQLSTATE 23514, igual ao Postgres.
 - Provedor local (`LocalPasswordClient`, `LocalEmailOtpClient`,
   `LocalAdminClient`, tabelas `sso_local_credential` e `sso_local_otp`):
   - senha e código OTP ficam guardados com `password_hash`;
