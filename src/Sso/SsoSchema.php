@@ -233,10 +233,13 @@ SQL,
     ];
 
     /**
-     * Same model on MySQL 8 (api-auth#18): ONLY for the dev database (free Locaweb `co_dev`, owner's order
-     * 2027-01-02). Differences from Postgres:
+     * Same model on MySQL (api-auth#18): ONLY for the dev database (free Locaweb `co_dev`, owner's order
+     * 2027-01-02). `co_dev` is MySQL 5.7.32 (Percona), which parses CHECK constraints and IGNORES them. Differences
+     * from Postgres:
      * - uuid → CHAR(36) generated in PHP (SqlDialect::uuid), timestamptz → DATETIME(6) (session in UTC), jsonb → JSON;
-     * - the e-mail rule is a CHECK (MySQL >= 8.0.16 enforces it) on a binary-collated column, so case counts;
+     * - every CHECK (e-mail rule, status lists, lower-case domain, distinct merge pair) is declared as CHECK (enforced
+     *   from MySQL 8.0.16) AND enforced by BEFORE INSERT/UPDATE triggers with the same condition (5.7), which raise
+     *   SQLSTATE 23514 like the Postgres CHECK. The e-mail columns are binary-collated, so case counts;
      * - partial unique indexes (`WHERE is_primary`, `WHERE is_default`, pending merge pair) → unique index on a
      *   STORED generated column that is NULL outside the condition (NULLs never collide);
      * - no ON DELETE CASCADE from sso_identity: MySQL forbids it on the base column of a generated column, and no
@@ -254,8 +257,13 @@ SQL,
             str_replace('\\', '\\\\', EmailRule::REGEX)
         );
         $table = ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
+        $status = static fn (string $column, string ...$allowed): string => sprintf(
+            '%s IN (%s)',
+            $column,
+            implode(',', array_map(static fn (string $v): string => "'" . $v . "'", $allowed))
+        );
 
-        return [
+        return array_merge([
             'CREATE TABLE IF NOT EXISTS sso_identity (
                 id CHAR(36) NOT NULL PRIMARY KEY,
                 auth_user_id CHAR(36) NULL UNIQUE,
@@ -395,7 +403,54 @@ SQL,
                 used_at DATETIME(6) NULL,
                 created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
             )' . $table,
-        ];
+        ],
+            // CHECK twins for MySQL 5.7 (see the docblock). Same conditions as the CHECK constraints above.
+            self::mysqlCheckTriggers('sso_identity', [
+                'sso_identity_status_chk' => $status('NEW.status', 'active', 'disabled'),
+                'sso_identity_email_valid' => $email('NEW.email'),
+            ]),
+            self::mysqlCheckTriggers('sso_identity_email', [
+                'sso_identity_email_valid_chk' => $email('NEW.email'),
+            ]),
+            self::mysqlCheckTriggers('sso_identity_merge', [
+                'sso_identity_merge_status_chk' => $status('NEW.status', 'pending', 'applied', 'rejected'),
+                'sso_identity_merge_distinct_chk' => 'NEW.target_identity_id <> NEW.source_identity_id',
+            ]),
+            self::mysqlCheckTriggers('sso_tenant_link', [
+                'sso_tenant_link_status_chk' => $status('NEW.status', 'active', 'revoked', 'review'),
+                'sso_tenant_link_revoked_from_chk' => $status('NEW.revoked_from', 'active', 'review'),
+            ]),
+            self::mysqlCheckTriggers('sso_company_link', [
+                'sso_company_link_status_chk' => $status('NEW.status', 'active', 'revoked'),
+            ]),
+            self::mysqlCheckTriggers('sso_people_domain', [
+                'sso_people_domain_lower_chk' => 'NEW.domain = LOWER(NEW.domain)',
+            ]),
+        );
+    }
+
+    /**
+     * BEFORE INSERT and BEFORE UPDATE triggers that raise SQLSTATE 23514 when a condition is FALSE. A NULL result
+     * passes, exactly like a CHECK constraint. Idempotent (drop + create). MySQL 5.7 ignores CHECK constraints.
+     *
+     * @param array<string, string> $checks constraint name => condition over NEW.<column>
+     *
+     * @return list<string>
+     */
+    private static function mysqlCheckTriggers(string $table, array $checks): array
+    {
+        $body = '';
+        foreach ($checks as $name => $condition) {
+            $body .= sprintf("IF NOT (%s) THEN SIGNAL SQLSTATE '23514' SET MESSAGE_TEXT = 'check constraint %s violated'; END IF; ", $condition, $name);
+        }
+        $statements = [];
+        foreach (['insert' => 'INSERT', 'update' => 'UPDATE'] as $suffix => $event) {
+            $trigger = $table . '_chk_' . $suffix;
+            $statements[] = 'DROP TRIGGER IF EXISTS ' . $trigger;
+            $statements[] = sprintf('CREATE TRIGGER %s BEFORE %s ON %s FOR EACH ROW BEGIN %sEND', $trigger, $event, $table, $body);
+        }
+
+        return $statements;
     }
 
     /**

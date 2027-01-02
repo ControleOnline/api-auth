@@ -147,4 +147,22 @@ final class SqlDialectTest extends TestCase
         }
         self::assertStringContainsString("REGEXP '^[a-z0-9]", $mysql, 'the e-mail rule is enforced by the dev database too');
     }
+
+    /** co_dev is MySQL 5.7, which ignores CHECK: every named CHECK needs its trigger twin (DBA, api-auth#18). */
+    public function testEveryMysqlCheckIsAlsoEnforcedByTriggers(): void
+    {
+        $mysql = implode("\n", SsoSchema::mysql());
+        preg_match_all('/CONSTRAINT (\w+) CHECK/', $mysql, $checks);
+        self::assertNotEmpty($checks[1]);
+        foreach ($checks[1] as $check) {
+            self::assertStringContainsString("'check constraint " . $check . " violated'", $mysql, $check . ' has no trigger twin');
+        }
+        preg_match_all('/CREATE TRIGGER (\w+) BEFORE (INSERT|UPDATE) ON (\w+) FOR EACH ROW BEGIN .*END$/m', $mysql, $triggers);
+        self::assertCount(12, $triggers[1]);
+        foreach ($triggers[1] as $trigger) {
+            self::assertStringContainsString('DROP TRIGGER IF EXISTS ' . $trigger, $mysql, 'trigger install must be idempotent');
+        }
+        self::assertStringContainsString("SIGNAL SQLSTATE '23514'", $mysql, 'same SQLSTATE as a Postgres CHECK violation');
+        self::assertStringContainsString('STRICT_ALL_TABLES', \App\Sso\MysqlUtcSessionMiddleware::SQL_MODE);
+    }
 }
