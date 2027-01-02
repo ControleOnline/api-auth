@@ -155,18 +155,43 @@ class SsoService
         if ($identityId === null || $companyId <= 0) {
             return ['status' => 'denied'];
         }
-        $company = CompanyDirectory::find(CompanyDirectory::group($this->repository->companiesFor($identityId)), $tenantHost, $companyId);
-        if ($company === null) {
+        $issued = $this->grant($identityId, $tenantHost, $companyId);
+        if ($issued['status'] === 'ok') {
+            $this->repository->audit('sso:switch', 'company.switch', $identityId, $issued['tenant'], ['company' => $companyId, 'from' => $claims['tenant']]);
+        }
+
+        return $issued;
+    }
+
+    /**
+     * A fresh session token for (tenant[, company]) re-read from the LIVE links of an active identity: the same
+     * check as select/switch. Used by switch, by the refresh-token rotation and by the app handoff
+     * (app-community#2331), so a revoked link or company stops a session at its next refresh.
+     * @return array{status:string,token?:string,tenant?:string,company?:array}
+     */
+    public function grant(string $identityId, string $tenantHost, ?int $companyId = null): array
+    {
+        $identity = $this->repository->findIdentityById($identityId);
+        if ($identity === null || $identity['status'] !== 'active') {
             return ['status' => 'denied'];
         }
-        $selection = TenantSelection::resolve($this->repository->links($identityId), $company['tenant']);
-        if ($selection['mode'] !== TenantSelection::DIRECT) {
+        $company = null;
+        if ($companyId !== null) {
+            $company = CompanyDirectory::find(CompanyDirectory::group($this->repository->companiesFor($identityId)), $tenantHost, $companyId);
+            if ($company === null) {
+                return ['status' => 'denied'];
+            }
+            $tenantHost = $company['tenant'];
+        }
+        $selection = TenantSelection::resolve($this->repository->links($identityId), $tenantHost);
+        if ($selection['mode'] !== TenantSelection::DIRECT || $selection['selected'] !== strtolower(trim($tenantHost))) {
             return ['status' => 'denied'];
         }
-        $this->repository->audit('sso:switch', 'company.switch', $identityId, $company['tenant'], ['company' => $companyId, 'from' => $claims['tenant']]);
-        $issued = $this->issue($identityId, $company['tenant'], $selection['tenants'], $company);
+        $issued = $this->issue($identityId, $selection['selected'], $selection['tenants'], $company);
         unset($issued['tenants']);
-        $issued['company'] = $company;
+        if ($company !== null) {
+            $issued['company'] = $company;
+        }
 
         return $issued;
     }

@@ -21,6 +21,7 @@ final class SsoController
         string $serviceKeys = '',
         private ?LoginRateLimiter $limiter = null,
         private string $controlPlaneKey = '',
+        private ?CentralSessionService $sessions = null,
     ) {
         $this->serviceKeys = new ServiceKeyRing($serviceKeys);
     }
@@ -33,9 +34,9 @@ final class SsoController
         if (!$this->allowed('login', $request, $login)) {
             return $this->tooMany();
         }
-        $result = $this->sso->login($login, (string) ($data['password'] ?? ''), isset($data['tenant']) ? (string) $data['tenant'] : null);
+        $result = $this->withSession($this->sso->login($login, (string) ($data['password'] ?? ''), isset($data['tenant']) ? (string) $data['tenant'] : null));
 
-        return new JsonResponse($result, $result['status'] === 'denied' ? 401 : 200);
+        return new JsonResponse($result, $result['status'] === 'denied' ? 401 : 200, ['Cache-Control' => 'no-store']);
     }
 
     #[Route('/sso/select', name: 'sso_select', methods: ['POST'])]
@@ -45,9 +46,9 @@ final class SsoController
             return $this->tooMany();
         }
         $data = $this->body($request);
-        $result = $this->sso->select((string) ($data['ticket'] ?? ''), (string) ($data['tenant'] ?? ''));
+        $result = $this->withSession($this->sso->select((string) ($data['ticket'] ?? ''), (string) ($data['tenant'] ?? '')));
 
-        return new JsonResponse($result, $result['status'] === 'denied' ? 403 : 200);
+        return new JsonResponse($result, $result['status'] === 'denied' ? 403 : 200, ['Cache-Control' => 'no-store']);
     }
 
     /**
@@ -118,6 +119,19 @@ final class SsoController
         }
 
         return new JsonResponse($result, $result['status'] === 'invalid' ? 422 : 200);
+    }
+
+    /** A login/select that issued a session token also starts the central session (app-community#2331). */
+    private function withSession(array $result): array
+    {
+        if ($this->sessions !== null && ($result['status'] ?? '') === 'ok' && isset($result['token'])) {
+            $refresh = $this->sessions->startForToken((string) $result['token']);
+            if ($refresh !== null) {
+                $result['refresh_token'] = $refresh;
+            }
+        }
+
+        return $result;
     }
 
     private function allowed(string $action, Request $request, ?string $login = null): bool

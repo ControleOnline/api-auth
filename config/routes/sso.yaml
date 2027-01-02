@@ -10,3 +10,7 @@ sso_identity_controllers:
 sso_tenant_sync_controllers:
     resource: ../../src/Sso/SsoTenantSyncController.php
     type: attribute
+# Central session: /sso/refresh, /sso/handoff, /sso/exchange, /sso/logout, /sso/return-check (app-community#2331, SSO 3/5)
+sso_session_controllers:
+    resource: ../../src/Sso/SsoSessionController.php
+    type: attribute

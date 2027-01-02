@@ -9,6 +9,7 @@ class SsoRepository
 {
     use IdentityEmailStore;
     use TenantLinkSyncStore;
+    use CentralSessionStore;
 
     private ?SqlDialect $dialect = null;
 

@@ -9,6 +9,7 @@ final class InMemorySsoRepository extends SsoRepository
 {
     use InMemoryIdentityEmails;
     use InMemoryTenantLinkSync;
+    use InMemoryCentralSessions;
 
     private array $identities = [];
     private array $links = [];
